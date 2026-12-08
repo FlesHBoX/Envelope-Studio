@@ -25,7 +25,7 @@ class Renderer:
         if key not in self.cache:
             data=self.doc.assets[key]
             if key.endswith('.svg'):
-                validate_svg(data)
+                data=validate_svg(data)
                 a=QSvgRenderer(QByteArray(data))
                 if not a.isValid(): raise ValueError('Qt cannot render this SVG.')
             else:

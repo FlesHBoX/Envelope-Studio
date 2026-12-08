@@ -2,7 +2,7 @@ import json, tempfile, unittest, zipfile
 from pathlib import Path
 from unittest.mock import patch
 from envelope_studio.model import Document, Item
-from envelope_studio.artwork import Library, IconifyProvider, validate_svg
+from envelope_studio.artwork import Library, IconifyProvider, SVGRepoProvider, PreviewCache, validate_svg
 SVG=b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2 2 L22 22" stroke="black"/></svg>'
 class CoreTests(unittest.TestCase):
     def test_document_roundtrip(self):
@@ -25,6 +25,26 @@ class CoreTests(unittest.TestCase):
         with patch('envelope_studio.artwork.fetch',return_value=json.dumps(payload).encode()) as fn:
             items=IconifyProvider().search('snake & cat'); self.assertEqual(len(items),1); self.assertEqual(items[0]['id'],'mdi:snake');self.assertIn('snake+%26+cat',fn.call_args.args[0])
         with patch('envelope_studio.artwork.fetch',return_value=SVG):self.assertEqual(IconifyProvider().download(items[0]),SVG)
+    def test_standard_dtd_removed(self):
+        dtd=b'<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">'
+        clean=validate_svg(dtd+SVG)
+        self.assertNotIn(b'DOCTYPE',clean); self.assertEqual(validate_svg(clean),clean)
+        with tempfile.TemporaryDirectory() as td:
+            path=Library(td).store(dtd+SVG,'svg',{})
+            self.assertEqual(path.read_bytes(),clean)
+        for bad in (b'<!DOCTYPE svg SYSTEM "file:///etc/passwd"><svg/>',b'<!DOCTYPE svg [<!ENTITY x "abc">]><svg>&x;</svg>',b'<svg><style>@import "https://example.com/a";</style></svg>',b'<svg><style>path{fill:url(https://example.com/a)}</style></svg>'):
+            with self.assertRaises(ValueError):validate_svg(bad)
+            with self.assertRaises(ValueError):validate_svg(bad.decode().encode('utf-16'))
+        self.assertTrue(validate_svg(b'<svg><style>.a{fill:#000}</style><path class="a"/></svg>'))
+    def test_preview_cache(self):
+        cache=PreviewCache(6); cache.put('a',(b'123',{})); cache.put('b',(b'456',{})); self.assertIsNotNone(cache.get('a')); cache.put('c',(b'789',{})); self.assertIsNone(cache.get('b')); self.assertEqual(cache.get('a')[0],b'123'); self.assertEqual(cache.size,6)
+    def test_svgrepo_mock(self):
+        row={'id':123,'slug':'snake','title':'Snake','license':{'name':'CC0','url':'https://example.com/cc0'},'download_url':'https://www.svgrepo.com/download/123/snake.svg','author':'Artist'}
+        provider=SVGRepoProvider()
+        with patch.object(provider,'_call',side_effect=[{'icons':[row]},{'icon':row}]) as call, patch('envelope_studio.artwork.fetch',return_value=SVG) as fetch:
+            results=provider.search('snake','outlined'); self.assertEqual(call.call_args.args,('search_icons',{'query':'snake','limit':24,'style':'outlined'})); data,meta=provider.retrieve(results[0]); self.assertEqual(data,SVG); self.assertEqual(meta['author'],'Artist'); self.assertEqual(meta['license']['title'],'CC0'); self.assertEqual(fetch.call_args.args,(row['download_url'],))
+        with patch.object(provider,'_call',return_value={'icon':{**row,'download_url':'https://evil.example/download/123/snake.svg'}}):
+            with self.assertRaises(ValueError):provider.retrieve(results[0])
     def test_bad_version(self):
         with tempfile.TemporaryDirectory() as td:
             p=Path(td)/'bad.envlp'

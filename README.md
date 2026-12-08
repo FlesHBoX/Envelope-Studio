@@ -1,11 +1,11 @@
-# Envelope Studio — 0.1.0 (development starter)
+# Envelope Studio — 0.3.0 (development prototype)
 
-A local, native PySide6 envelope editor for Windows. Designed around physical page coordinates rather than browser print scaling. This is a source-code prototype, not a tested Windows release.
+A local, native PySide6 envelope editor for Windows. Designed around physical page coordinates rather than browser print scaling. This is a source-code prototype. The user confirmed v0.1 native vector printing, scale, orientation, document saving and Iconify artwork import on Windows; The user also confirmed v0.2 driver margin detection and successful printing of a custom envelope. v0.3 GUI and printing have not been run in the authoring environment.
 
 ## Start on Windows
 
 1. Extract the whole ZIP to a folder. Install a supported 64-bit Python (3.11 or 3.12 recommended) if needed.
-2. Double-click `setup.bat` to create a local virtual environment and install PySide6 from PyPI.
+2. Double-click `setup.bat` to create a local virtual environment and install PySide6 and the MCP Python SDK from PyPI.
 3. Double-click `run.bat` to launch. Or from PowerShell:
 
 ```powershell
@@ -19,19 +19,19 @@ Use `File > Open` to open `examples/Snake Sample.envlp`. The sample and the defa
 ## First: test printing
 
 - `Settings > Envelope size`: defaults to #10, 9.5 × 4.125 inches. The application never deliberately scales a design to fit a different paper size.
-- `Settings > Printer profile`: choose the installed printer; set rotation (0/180), X/Y corrections, manual margins, vector or 300/600 DPI raster output, and an optional envelope loading reminder. The printer's reported paper names are listed. Profiles are stored per printer, not per document or paper size in this release.
-- `File > Print calibration`: use the same tray and media settings as Word, selecting #10 envelope and landscape if necessary. Check the arrow against the flap edge. Measure the three-inch horizontal ruler and one-inch vertical ruler. Check which border lines printed completely, and the positions of the one-inch crosshairs. Use the rotation setting instead of rotating individual objects. If the entire page printed 0.05 inches too far right in output axes, set X correction to -0.05 inches. Then repeat the calibration.
+- `Settings > Printer profile`: choose the installed printer; set rotation (0/180), X/Y corrections, manual margins, vector or 300/600 DPI raster output, and an optional envelope loading reminder. The printer's reported paper names are listed. Profiles are stored per printer, not per document or paper size in this release. **Read driver margins** copies the minimum margins reported by Qt for the current envelope size into the guide fields. These are estimates, not measured values. File > Print with rendering mode provides one-off Vector / 300 DPI / 600 DPI overrides without changing the profile.
+- `File > Print calibration`: use the same tray and media settings as Word, selecting #10 envelope and landscape if necessary. Check the arrow against the flap edge. Measure the three-inch horizontal ruler and one-inch vertical ruler. Check which border lines printed completely, and the positions of the one-inch crosshairs. Calibration borders are always 1/8, 1/4, 3/8 and 1/2 inch from the page edges; changing profile margins only changes the nonprinting editor guides. Use the rotation setting instead of rotating individual objects. If the entire page printed 0.05 inches too far right in output axes, set X correction to -0.05 inches. Then repeat the calibration.
 - `File > Export calibration PDF`: creates an uncorrected, physically sized PDF for comparison. Print from a PDF viewer at actual size. `File > Export PDF` similarly exports an uncorrected document independent of printer profile.
 - Try printing the snake sample in vector mode, then 300 or 600 DPI raster if the driver truncates vector artwork. The raster mode sends a single pre-rendered image; this is not a guarantee against driver failures.
-- Qt requests paper size and orientation, then checks the size returned by the driver before printing. It uses full-page coordinates and does not apply fit-to-page scaling. Hardware clipping remains possible. Driver tray selection and paper handling remain in the native print dialog; Qt cannot guarantee that a printer obeys its reported settings. Margin guides are manually calibrated, not automatic measurements. Changing printer/media requires rechecking.
+- Qt requests paper size and orientation, then checks the size returned by the driver before printing. It uses full-page coordinates and does not apply fit-to-page scaling. Hardware clipping remains possible. Driver tray selection and paper handling remain in the native print dialog; Qt cannot guarantee that a printer obeys its reported settings. Margin guides are manually calibrated or estimated from the driver, not automatic physical measurements. Changing printer/media requires rechecking.
 - The lower-right postal guide is 4.75 × 0.625 inches; postage guide is illustrative. These guides and selection outlines do not appear in exports. For unusually small media, guides are clipped to the envelope. Check the recipient's facility rules before sending decorated mail.
 
 ## Editor and artwork
 
-- Select the address blocks or any artwork on the canvas, or via the object list. Drag to move, edit exact positions and sizes in inches on the right, rotate, flip, duplicate, reorder or delete. Lock movement to avoid accidentally dragging an address. Locking does not prevent editing properties, and locked objects must be unlocked before deletion.
-- Text uses the selected installed font and is clipped to its object box; enlarge the box if address lines are cut off. Art is contained within its box and keeps its own proportions; the aspect-ratio checkbox links width/height edits.
-- Import SVG, PNG or JPEG artwork from disk. Imported files are copied into the local library and embedded in the current design. Static SVG only: external references, CSS style elements, embedded raster images and active SVG features are rejected. QtSvg does not implement every SVG feature.
-- `Artwork Library > Online`: search Iconify for `snake`, `cat`, `flower`, etc. Click a result to see the set's license and source link, then Preview or Download & add. The latter saves the SVG into the local library and adds an independent copy to the current design. The Local tab lists saved artwork, available offline. Online results are the first 64 API results (filtered to those with license metadata). Preview requests download temporary data; only Download & add persists it. Search is asynchronous within the app; it sends search terms and selected artwork identifiers, not document content.
+- Select the address blocks or any artwork on the canvas, or via the object list. Drag to move, edit exact positions and sizes in inches on the right, rotate, flip, duplicate, reorder or delete. Lock movement to avoid accidentally dragging an address. Locking does not prevent editing properties, and locked objects must be unlocked before deletion. Delete removes a selected unlocked object when the canvas or layer list has focus; Ctrl+D duplicates it. Text entry controls retain native editing shortcuts. See the v0.3 editing controls below.
+- The native font-family dropdown previews installed font families. Text uses the selected installed font and is clipped to its object box; enlarge the box if address lines are cut off. Art is contained within its box and keeps its own proportions; the aspect-ratio checkbox links width/height edits.
+- Import SVG, PNG or JPEG artwork from disk. Imported files are copied into the local library and embedded in the current design. Static SVG only: recognized legacy W3C SVG 1.x DTD declarations are removed without fetching them; custom DTDs/entities, external references, processing instructions, embedded raster images and active SVG features are rejected. Simple static CSS is accepted, although Qt support varies. QtSvg does not implement every SVG feature.
+- `Artwork Library > Online`: choose SVG Repo (default) or Iconify. SVG Repo uses the public Streamable HTTP MCP service, with style filters and up to 24 results. Search one or two words (2–20 characters). Iconify retains its original 64-result search; style filters are disabled for it. Both local and online libraries use thumbnail grids with adjustable tile size. Online thumbnails progressively load in a single background worker, with selected results prioritized; SVG Repo preview URLs are preferred, and if missing, the verified SVG is retrieved instead. Iconify uses its SVG for the thumbnail. Session caches are bounded (32 MiB thumbnail bytes and 64 MiB original SVG bytes); only Download & add permanently stores artwork and embeds it in the design. Retry preview is available; the browser fallback opens SVG Repo's public search page. A new search discards queued previews from the previous search (the current request may finish). Search and explicit downloads are separate from thumbnail prefetch. Requests send search terms and artwork identifiers, not document content. The live MCP response format has not been exercised here; the provider is experimental.
 - License details (including source and author when supplied) are stored in local JSON sidecars and embedded in documents. Icon sets have different licenses; check requirements, especially if redistributing assets or documents. This is not a blanket grant of unrestricted rights. The source link is available on each online result. The SVG sample is original placeholder artwork.
 - Library storage uses Qt's AppLocalDataLocation (normally under your Windows local AppData directory), rather than Program Files, to remain writable without administrator privileges. Use **Open library folder** to inspect or back up the cache. Designs embed assets, so the library can be moved or deleted without breaking existing files.
 
@@ -51,16 +51,42 @@ The script registers a ProgID and Open With entry. If Windows requires you to ch
 main.py                       Qt entry point, accepts file path argument
 envelope_studio/
   model.py                    Versioned ZIP + JSON format, physical-point geometry
-  artwork.py                  Iconify provider, local library, SVG validation
+  artwork.py                  SVG Repo and Iconify providers, local library, session cache, SVG validation
   render.py                   Shared drawing, calibration, print, PDF, profile
   window.py                   Qt editor, artwork panels, document and print UI
+  editing.py                  Clipboard payload, snapshot and handle geometry
+  history.py                  QUndoStack transaction commands
+  appearance.py               Persistent light/dark/system palettes
 examples/Snake Sample.envlp   Self-contained test design
 tests/test_core.py            Standard-library model and artwork tests
+tests/test_editing.py         Pure geometry, clipboard and thumbnail provider tests
+tests/test_qt.py              Optional Qt integration smoke tests
 ```
 
-Run the core tests using `python -m unittest discover -s tests -v`. No Qt is required for these tests. All Python source compiled and all five core tests passed in the authoring environment, including roundtrip storage, cache, mock provider, SVG validation and version handling. PySide6 was not installed and pip network access was unavailable, so no GUI, live API, PDF output, printer, EXE or Windows registry behavior was exercised. Use the first-run and calibration procedures as acceptance tests. Please report errors with tracebacks (launch via `run.bat` or console).
+Run tests with `python -m unittest discover -s tests -v` (or use the venv Python on Windows). All 16 standard-library tests pass; both Qt integration smoke tests are skipped when PySide6 is absent. All source files compile. Native printing code is unchanged from v0.2; the GUI and live provider requests remain untested here. The optional Qt tests use offscreen rendering and a separate settings namespace. There are no new dependencies or changes to version-1 documents in v0.3.
 
-Next iterations: direct resize/rotation handles, canvas file drops, undo/redo, live printer preview, multiple profiles per printer/media, automatic margin reporting, batch printing, recent files, richer art thumbnails, tags/favorites, additional providers, app icon and installer. Openclipart is a candidate, but its documented API requires credentials; no integration has been added. No source scraping is performed.
+## 0.3.0 editing and appearance
+
+- Select one unlocked object on the canvas. Drag a square corner handle to resize about its opposite corner; drag the circular handle to rotate about its center. Hold Shift while rotating to snap to 15-degree increments. Hold Shift while resizing to keep proportions; artwork also respects the existing Keep aspect ratio checkbox. Text resizing changes the text box, not font size. Escape cancels an active handle gesture. Locked objects have no transform handles.
+- Canvas and layer list: Ctrl+C copy, Ctrl+X cut, Ctrl+V paste, Ctrl+D duplicate, Delete remove, Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo. Object clipboard actions operate on one selected object and embed asset bytes and license metadata so artwork can be pasted between documents or windows. Paste offsets the new unlocked object by 1/6 inch in both axes. Plain text from the OS clipboard can also be pasted as a text object. Text-entry fields keep their native editing shortcuts; menu Edit > Undo/Redo operates on the document. Clipboard actions can contain private addresses, so consider OS clipboard history before copying sensitive text.
+- Canvas arrow keys nudge selected unlocked objects by 0.01 inch; Shift+arrow moves by 0.1 inch. Related nudges or text edits merge into a single undo command within 750 ms. Document history supports 100 commands and tracks the saved state. Dragging, resizing, rotation, text/property changes, locking, ordering, page size and object additions/deletions are undoable. History is session-only and resets on New/Open; it does not undo persistent artwork library downloads or printer/application settings.
+- Settings > Appearance > Follow system / Light / Dark persists the choice. Follow system uses Qt's reported OS color scheme. The Fusion widget style uses explicit palettes for predictable rendering; the envelope and thumbnails stay white. Native Windows dialogs and title bars are OS-controlled and may look different.
+- The artwork browser progressively fills the grid without clicking each result. The local/online grids share the thumbnail size setting. A selected result being fetched cannot be added until its request completes. A failed thumbnail can be retried or the original explicitly downloaded. Closing while a network request is active cancels queued previews and asks you to close again after the current request finishes.
+- Calibration behavior is deliberately unchanged; profile margins are guides, not print offsets. No new changes to native print output or PDF dimensions.
+
+Future iterations: non-destructive artwork recoloring/grayscale/outline transforms, canvas file drops, multiple-object clipboard selection, richer thumbnail browsing/pagination, tags/favorites, live printer preview, per-media profiles, batch printing, recent files, installer and app icon. No source scraping is performed.
+
+## Git and privacy
+
+The expanded .gitignore excludes personal .envlp documents (except the included sample), PDFs, environments and build output. Review git status before committing; existing tracked files are not retroactively ignored. The application's artwork library and printer profiles remain in AppData/settings, outside the source tree. Do not commit real addresses or third-party artwork unless you intend to publish them and comply with applicable licenses.
+
+## 0.2.0 changes (previous release)
+
+- SVG Repo preferred provider, Iconify retained, style filters, browser fallback and credits.
+- Automatic selected-artwork previews, session cache, visited-result thumbnails.
+- Safe legacy SVG DTD handling, font dropdown, Delete and Ctrl+D.
+- One-off raster print modes and driver minimum-margin estimates; unchanged default native print flow.
+- Expanded gitignore, existing version-1 documents retained.
 
 ## Reference documentation
 
@@ -69,3 +95,7 @@ Next iterations: direct resize/rotation handles, canvas file drops, undo/redo, l
 - https://openclipart.org/api/tutorial
 - https://doc.qt.io/qtforpython-6/PySide6/QtPrintSupport/QPrinter.html
 - https://doc.qt.io/qtforpython-6/PySide6/QtGui/QPageLayout.html
+
+- https://www.svgrepo.com/mcp/
+- https://www.svgrepo.com/.well-known/skills/svgrepo/SKILL.md
+- https://doc.qt.io/qtforpython-6/PySide6/QtWidgets/QFontComboBox.html

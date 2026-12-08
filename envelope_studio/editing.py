@@ -1,0 +1,67 @@
+"""Pure document snapshots, clipboard encoding and handle geometry."""
+import base64
+import copy
+import json
+import math
+from dataclasses import asdict
+from .model import Document, Item, MAX_ASSET
+
+MIME = 'application/x-envelopestudio-object+json'
+
+def snapshot(doc):
+    # Immutable asset bytes are shared, not copied into every history entry.
+    return Document(doc.width, doc.height, copy.deepcopy(doc.items),
+                    dict(doc.assets), copy.deepcopy(doc.metadata))
+
+def clipboard_encode(doc, item):
+    result = {'version': 1, 'item': asdict(item)}
+    if item.kind == 'art':
+        result['data'] = base64.b64encode(doc.assets[item.asset]).decode('ascii')
+        result['meta'] = doc.metadata.get(item.asset, {})
+    return json.dumps(result).encode('utf-8')
+
+def clipboard_decode(data, doc):
+    from pathlib import Path
+    import uuid
+    if len(data) > MAX_ASSET * 2: raise ValueError('Clipboard object is too large.')
+    payload = json.loads(data)
+    if payload.get('version') != 1: raise ValueError('Unsupported clipboard format.')
+    item = Item(**payload['item'])
+    if item.kind not in ('art', 'text') or not all(isinstance(v, (int,float)) and math.isfinite(v) and abs(v) <= 100000 for v in (item.x,item.y,item.w,item.h,item.rotation,item.font_size)) or min(item.w,item.h,item.font_size)<=0:
+        raise ValueError('Invalid clipboard object.')
+    if item.kind == 'art':
+        raw = base64.b64decode(payload['data'], validate=True)
+        suffix = Path(item.asset).suffix.lower()
+        if suffix == '.svg':
+            from .artwork import validate_svg
+            raw = validate_svg(raw)
+        item.asset = doc.add_asset(raw, suffix, payload.get('meta', {}))
+    item.id = uuid.uuid4().hex
+    item.locked = False
+    return item
+
+def rotate(x,y,degrees):
+    a=math.radians(degrees); c,s=math.cos(a),math.sin(a)
+    return c*x-s*y,s*x+c*y
+
+def local_to_world(item,x,y):
+    dx,dy=rotate((x-item.w/2)*(-1 if item.flip_x else 1), (y-item.h/2)*(-1 if item.flip_y else 1), item.rotation)
+    return item.x+item.w/2+dx,item.y+item.h/2+dy
+
+def resized(item, corner, world, keep=False, minimum=2.16):
+    """Resize about opposite corner in scene coordinates, preserving rotation/flips."""
+    sx,sy=corner
+    anchor=local_to_world(item,0 if sx>0 else item.w,0 if sy>0 else item.h)
+    dx,dy=rotate(world[0]-anchor[0],world[1]-anchor[1],-item.rotation)
+    fx,fy=(-1 if item.flip_x else 1),(-1 if item.flip_y else 1)
+    w,h=dx*sx*fx,dy*sy*fy
+    if keep:
+        scale=max(minimum/item.w,minimum/item.h,(w*item.w+h*item.h)/(item.w**2+item.h**2))
+        w,h=item.w*scale,item.h*scale
+    else:w,h=max(minimum,w),max(minimum,h)
+    cx,cy=rotate(sx*fx*w/2,sy*fy*h/2,item.rotation)
+    return anchor[0]+cx-w/2,anchor[1]+cy-h/2,w,h
+
+def rotation_delta(center,start,end):
+    a=math.atan2(start[1]-center[1],start[0]-center[0]); b=math.atan2(end[1]-center[1],end[0]-center[0])
+    return (math.degrees(b-a)+180)%360-180
