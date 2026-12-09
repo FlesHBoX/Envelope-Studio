@@ -52,3 +52,39 @@ class QtTests(unittest.TestCase):
         w=self.w; path=str(Path(self.tmp.name)/'test envelope.envlp');w.doc.save(path);w.open_file(path)
         self.assertEqual(w.design_folder(),str(Path(path).parent));self.assertIn('test envelope.envlp',w.recent_menu.actions()[0].text())
         w.clear_recent();self.assertEqual(w.recent_menu.actions()[0].text(),'No recent envelopes')
+
+    def test_window_layout_persistence(self):
+        from PySide6.QtCore import QByteArray
+        w=self.w
+        # Qt may constrain restored geometry to the offscreen virtual display.
+        # Use Qt's own restoration of the saved blobs as the expected state.
+        w.resize(1500,780); w.move(40,55); self.app.processEvents()
+        w.splitter.setSizes([450,600,350]); self.app.processEvents()
+        geometry=w.saveGeometry(); split_state=w.splitter.saveState()
+        self.assertTrue(w.close()); self.app.processEvents()
+        settings=QSettings()
+        self.assertEqual(settings.value('window/geometry'),geometry)
+        self.assertEqual(settings.value('window/splitter'),split_state)
+        self.assertIsInstance(settings.value('window/geometry'),QByteArray)
+        restored=MainWindow()
+        try:
+            # Qt may adjust geometry for the current screen. The automatic
+            # restore should yield the same state as explicitly restoring it.
+            actual_geometry=restored.geometry()
+            actual_state=restored.windowState()
+            actual_split=restored.splitter.saveState()
+            self.assertTrue(restored.restoreGeometry(geometry))
+            self.assertTrue(restored.splitter.restoreState(split_state))
+            self.assertEqual(actual_geometry,restored.geometry())
+            self.assertEqual(actual_state,restored.windowState())
+            self.assertEqual(actual_split,restored.splitter.saveState())
+        finally:restored.close()
+        self.w=MainWindow(); self.w.show(); self.app.processEvents()
+    def test_cancelled_close_does_not_save_layout(self):
+        from unittest.mock import patch
+        from PySide6.QtGui import QCloseEvent
+        w=self.w; w.save_window_layout(); previous=w.settings.value('window/geometry')
+        with patch.object(w,'confirm_discard',return_value=False), patch.object(w,'save_window_layout') as save:
+            event=QCloseEvent(); w.closeEvent(event)
+            self.assertFalse(event.isAccepted()); save.assert_not_called()
+        self.assertEqual(w.settings.value('window/geometry'),previous)

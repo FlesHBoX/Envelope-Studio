@@ -1,6 +1,6 @@
-# Envelope Studio — 0.4.0 (development prototype)
+# Envelope Studio — 0.4.1 (development prototype)
 
-A local, native PySide6 envelope editor for Windows. Designed around physical page coordinates rather than browser print scaling. This is a source-code prototype. The user confirmed v0.1 native vector printing, scale, orientation, document saving and Iconify artwork import on Windows; The user also confirmed v0.2 driver margin detection and successful printing of a custom envelope. The user confirmed all 18 v0.3 acceptance checks on Windows, including SVG Repo, GUI editing, dark mode, native printing and PDF dimensions. The authoring environment has not run v0.4 Qt/Windows tests.
+A local, native PySide6 envelope editor for Windows. Designed around physical page coordinates rather than browser print scaling. This is a source-code prototype. The user confirmed v0.1 native vector printing, scale, orientation, document saving and Iconify artwork import on Windows; The user also confirmed v0.2 driver margin detection and successful printing of a custom envelope. The user confirmed all 18 v0.3 acceptance checks on Windows, including SVG Repo, GUI editing, dark mode, native printing and PDF dimensions. The user subsequently confirmed all 14 v0.4 acceptance checks on Windows. The authoring environment has not run v0.4.1 Qt/Windows tests.
 
 ## Start on Windows
 
@@ -66,6 +66,11 @@ tests/test_recent.py          Recent-file, paste-placement and cursor-direction 
 ```
 
 Run tests with `python -m unittest discover -s tests -v` (or use the venv Python on Windows). All 21 standard-library tests pass; four Qt integration smoke tests are skipped when PySide6 is absent. All source files compile. Native print transformations are unchanged from v0.3, which the user tested successfully; the v0.4 GUI remains untested here. The optional Qt tests use offscreen rendering and a separate settings namespace. There are no new dependencies or changes to version-1 documents in v0.4.
+
+## 0.4.1 — window layout persistence
+
+- Saves the main window size, position, maximized/fullscreen state and the three panel widths in QSettings on successful close. On launch, restores geometry and splitter state using Qt's native methods. Qt adjusts off-screen window geometry when monitor arrangements change; the default layout is retained if no usable settings exist.
+- No dependency, document format or print-rendering changes. Two optional Qt tests cover layout restoration and cancelled close. The 21 existing core tests pass; six Qt tests are skipped in the authoring environment because PySide6 is unavailable.
 
 ## 0.4.0 refinements
 

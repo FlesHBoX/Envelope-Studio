@@ -154,11 +154,12 @@ class MainWindow(QMainWindow):
         self.scene.selectionChanged.connect(self.refresh_properties)
         self.build_ui(); self.build_menu(); self.rebuild(); self.reset_history(); self.refresh_library(); self.update_title()
         self.apply_appearance(); self.update_download_button(); QApplication.instance().styleHints().colorSchemeChanged.connect(self.system_appearance_changed)
+        self.restore_window_layout()
         self.statusBar().showMessage('Ready — select an object to edit; drag to move. Dimensions are in inches.')
     def button(self,text,fn,layout):
         b=QPushButton(text); b.clicked.connect(lambda checked=False:fn()); layout.addWidget(b); return b
     def build_ui(self):
-        split=QSplitter(); self.setCentralWidget(split)
+        split=self.splitter=QSplitter(); self.setCentralWidget(split)
         left=QWidget(); ll=QVBoxLayout(left); ll.addWidget(QLabel('ARTWORK LIBRARY'))
         self.tabs=QTabWidget(); ll.addWidget(self.tabs)
         local=QWidget(); l=QVBoxLayout(local); self.local_filter=QLineEdit(); self.local_filter.setPlaceholderText('Filter local artwork'); l.addWidget(self.local_filter); self.local_filter.textChanged.connect(self.refresh_library)
@@ -211,7 +212,7 @@ class MainWindow(QMainWindow):
                 a=QAction(widget); a.setShortcut(keys); a.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut); a.triggered.connect(fn); widget.addAction(a)
         modes=file.addMenu('Print with rendering mode');
         for label,dpi in [('Vector',0),('Raster — 300 DPI',300),('Raster — 600 DPI',600)]:self.action(modes,label,lambda dpi=dpi:self.print_document(False,dpi))
-        help_menu=self.menuBar().addMenu('&Help'); self.action(help_menu,'About',lambda:QMessageBox.about(self,'About Envelope Studio','Envelope Studio 0.4.0<br>Icons from <a href="https://www.svgrepo.com">SVG Repo</a>.<br>Individual artwork licenses apply.'))
+        help_menu=self.menuBar().addMenu('&Help'); self.action(help_menu,'About',lambda:QMessageBox.about(self,'About Envelope Studio','Envelope Studio 0.4.1<br>Icons from <a href="https://www.svgrepo.com">SVG Repo</a>.<br>Individual artwork licenses apply.'))
         settings=self.menuBar().addMenu('&Settings'); self.action(settings,'Printer profile…',self.edit_profile); self.action(settings,'Envelope size…',self.edit_size)
         appearance=settings.addMenu('Appearance'); self.appearance_group=QActionGroup(self); self.appearance_group.setExclusive(True)
         for label,mode in [('Follow system','system'),('Light','light'),('Dark','dark')]:
@@ -609,10 +610,25 @@ class MainWindow(QMainWindow):
         if not path.lower().endswith('.envlp'):path+='.envlp'
         try:self.doc.save(path); self.path=str(Path(path).absolute()); self.undo.setClean(); self.history_clean_changed(True); self.remember_document(self.path); return True
         except Exception as e:self.error(e); return False
+    def restore_window_layout(self):
+        # Restore after the children and their default sizes have been created.
+        # Qt adjusts saved window geometry if the monitor is no longer present.
+        geometry=self.settings.value('window/geometry')
+        if isinstance(geometry,QByteArray) and not geometry.isEmpty():
+            self.restoreGeometry(geometry)
+        split_state=self.settings.value('window/splitter')
+        if isinstance(split_state,QByteArray) and not split_state.isEmpty():
+            if not self.splitter.restoreState(split_state):
+                self.splitter.setSizes([320,660,300])
+    def save_window_layout(self):
+        self.settings.setValue('window/geometry',self.saveGeometry())
+        self.settings.setValue('window/splitter',self.splitter.saveState())
+        self.settings.sync()
     def closeEvent(self,event):
         if self.jobs or self.thumb_job:
             self.thumb_queue.clear(); self.thumb_timer.stop(); self.statusBar().showMessage("Finishing current artwork request; close again when it completes."); event.ignore(); return
-        if self.confirm_discard():event.accept()
+        if self.confirm_discard():
+            self.save_window_layout(); event.accept()
         else:event.ignore()
     def edit_size(self):
         dialog=QDialog(self); dialog.setWindowTitle('Envelope size'); form=QFormLayout(dialog); spins=[]
