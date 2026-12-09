@@ -1,6 +1,6 @@
-# Envelope Studio — 0.4.1 (development prototype)
+# Envelope Studio — 0.5.0 (development prototype)
 
-A local, native PySide6 envelope editor for Windows. Designed around physical page coordinates rather than browser print scaling. This is a source-code prototype. The user confirmed v0.1 native vector printing, scale, orientation, document saving and Iconify artwork import on Windows; The user also confirmed v0.2 driver margin detection and successful printing of a custom envelope. The user confirmed all 18 v0.3 acceptance checks on Windows, including SVG Repo, GUI editing, dark mode, native printing and PDF dimensions. The user subsequently confirmed all 14 v0.4 acceptance checks on Windows. The authoring environment has not run v0.4.1 Qt/Windows tests.
+A local, native PySide6 envelope editor for Windows. Designed around physical page coordinates rather than browser print scaling. This is a source-code prototype. The user confirmed v0.1 native vector printing, scale, orientation, document saving and Iconify artwork import on Windows; The user also confirmed v0.2 driver margin detection and successful printing of a custom envelope. The user confirmed all 18 v0.3 acceptance checks on Windows, including SVG Repo, GUI editing, dark mode, native printing and PDF dimensions. The user subsequently confirmed all 14 v0.4 acceptance checks on Windows. The user subsequently confirmed all four v0.4.1 window-persistence checks. v0.5 adds composition features; GUI behavior is untested in the authoring environment.
 
 ## Start on Windows
 
@@ -58,14 +58,29 @@ envelope_studio/
   history.py                  QUndoStack transaction commands
   appearance.py               Persistent light/dark/system palettes
   recent.py                   Recent-file and folder helpers
+  composition.py              Group geometry, alignment, distribution, snapping
 examples/Snake Sample.envlp   Self-contained test design
 tests/test_core.py            Standard-library model and artwork tests
 tests/test_editing.py         Pure geometry, clipboard and thumbnail provider tests
 tests/test_qt.py              Optional Qt integration smoke tests
 tests/test_recent.py          Recent-file, paste-placement and cursor-direction tests
+tests/test_composition.py     Groups, transforms, alignment, snapping, clipboard and format tests
 ```
 
-Run tests with `python -m unittest discover -s tests -v` (or use the venv Python on Windows). All 21 standard-library tests pass; four Qt integration smoke tests are skipped when PySide6 is absent. All source files compile. Native print transformations are unchanged from v0.3, which the user tested successfully; the v0.4 GUI remains untested here. The optional Qt tests use offscreen rendering and a separate settings namespace. There are no new dependencies or changes to version-1 documents in v0.4.
+Run tests with `python -m unittest discover -s tests -v` (or use the venv Python on Windows). For v0.5, all 28 standard-library tests pass; eight Qt integration smoke tests are skipped when PySide6 is absent. All source files compile. The print renderer is unchanged byte-for-byte from the user-tested v0.4.1 release. Native printing and the new GUI interactions still need Windows acceptance testing. No new dependencies.
+
+## 0.5.0 — composition
+
+- **Selection:** click an object; Shift/Ctrl-click toggles additional objects. Drag empty canvas space to select intersecting object boxes; Shift/Ctrl-drag adds to the existing selection. Escape clears the selection or cancels an active drag. Ctrl+A selects all when canvas/object list has focus. The object list supports extended selection. Single-object properties are disabled when more than one object is selected.
+- **Transforms:** drag a multi-selection or group to move it; arrow keys nudge all selected objects at the existing increments. Multi-selection handles resize uniformly about the opposite corner (including text font sizes) or rotate about the selection's bounding-box center. Group scaling is always proportional to avoid shear on rotated objects. Shift snaps rotation to 15 degrees. Single-object handles retain the previous aspect-ratio and text-box behavior.
+- **Groups:** Arrange > Group (Ctrl+G) / Ungroup (Ctrl+Shift+G). Clicking any member selects the entire group. Groups are flat; grouping existing groups merges their members rather than creating nested groups. Layer stacking order is preserved. Arrange > Lock/Unlock selection acts on all selected members; a selection containing a locked object cannot be moved, transformed, cut, deleted, aligned or distributed. Select only unlocked objects to move them. Copy and duplicate are permitted and make unlocked copies. Grouped objects must be ungrouped to edit individual properties.
+- **Arrange:** Align selection aligns each independent object/group by its transformed bounding-box edges or centers. Align to page positions the entire selection as one unit relative to the physical page. Distribution requires at least three independent objects/groups, preserves the first and last unit on the chosen axis and creates equal gaps between their transformed bounding boxes. If there is insufficient space, the gap can be negative (overlap). Internal group spacing is preserved.
+- **Snap:** use the Snap checkbox above the canvas, or Arrange > Grid and snapping to configure object, page and printer-margin edges/centers plus optional grid snapping. The default is off to preserve the previous drag behavior. Snap applies to mouse movement, not resize, rotation or keyboard nudging. Hold Alt while dragging to bypass. Snap lines and the configurable grid are editor-only; they are never printed. Settings persist locally.
+- **Clipboard/history:** all selected objects and embedded assets can be copied, cut, pasted or duplicated together. A single offset preserves relative placement and new group IDs prevent the copies from joining original groups. Ctrl+Shift+V pastes in place. Composition changes are undoable as single transactions; selection itself is not an undo step.
+- **Artwork import:** drop SVG/PNG/JPEG files from Windows Explorer directly on the canvas, or select multiple files in the Import dialog. Files are validated and copied to the local artwork library. Dropped artwork is centered near the pointer with a small cascade for multiple files. Import is one document undo step; the saved artwork stays in the library. Internal artwork thumbnail dragging is not included yet.
+- **Templates:** File > Save as template writes a self-contained `.envlpt` file (default location: AppLocalDataLocation/templates). File > New from template opens a new unsaved document, preserving addresses, locks, artwork and groups without changing the template. Saving a template does not mark the original design as saved. The template folder is local and private by default; files are portable and can be backed up. Existing `.envlp` documents may also be used as a template.
+- **Compatibility:** v0.5 opens all previous version-1 files. Ungrouped designs still save in version 1 with no new fields. Grouped designs use version 2, containing a group ID on members; older releases cannot open version 2. Ungroup and save a separate copy to share with older versions. No changes to physical dimensions, rendering, printer profiles or existing local artwork.
+- **Deferred:** SVG appearance/color editing remains planned for v0.6, nested groups, graphical template browsing and resize snapping are not implemented in this release.
 
 ## 0.4.1 — window layout persistence
 

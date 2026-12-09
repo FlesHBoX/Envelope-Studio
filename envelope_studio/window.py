@@ -10,6 +10,8 @@ from .artwork import Library, IconifyProvider, SVGRepoProvider, PreviewCache, va
 from .render import Renderer, Profile, configure_printer, output, export_pdf, verify_page
 from .editing import snapshot, clipboard_encode, clipboard_decode, MIME, resized, rotation_delta, local_to_world, paste_position, resize_cursor_index
 from .history import EditCommand
+from . import composition as comp
+from .editing import MULTI_MIME, selection_encode, selection_decode
 from .appearance import apply_theme
 from .recent import recent_add, recent_read, existing_folder
 
@@ -31,19 +33,11 @@ class ArtItem(QGraphicsItem):
         self.renderer.draw_item(p,self.model)
         if self.isSelected():
             pen=QPen(QColor('#2979db'),1,Qt.PenStyle.DashLine); pen.setCosmetic(True); p.setPen(pen); p.setBrush(Qt.BrushStyle.NoBrush); p.drawRect(self.boundingRect())
-    def mouseReleaseEvent(self,event):
-        super().mouseReleaseEvent(event)
-        changed=False
-        for g in self.scene().items():
-            if isinstance(g,ArtItem):
-                pos=g.pos(); i=g.model
-                if (pos.x(),pos.y()) != (i.x,i.y):i.x,i.y=pos.x(),pos.y(); changed=True
-        if changed:self.changed("Move objects")
 
 class Canvas(QGraphicsView):
     corners=((-1,-1),(1,-1),(1,1),(-1,1))
     def __init__(self,scene,window):
-        super().__init__(scene); self.window=window; self.gesture=None; self.setMouseTracking(True); self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
+        super().__init__(scene); self.window=window; self.gesture=None; self.move_gesture=None; self.marquee=None; self.snap_lines=(None,None); self.setMouseTracking(True); self.setAcceptDrops(True); self.viewport().setAcceptDrops(True); self.setDragMode(QGraphicsView.DragMode.NoDrag); self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
         self.setRenderHints(QPainter.RenderHint.Antialiasing|QPainter.RenderHint.SmoothPixmapTransform|QPainter.RenderHint.TextAntialiasing)
         self.setBackgroundBrush(QColor('#e0e4e9')); self.setMinimumSize(460,260)
         scene.selectionChanged.connect(self.viewport().update)
@@ -59,8 +53,7 @@ class Canvas(QGraphicsView):
         p.end(); return QCursor(pix,16,16)
     def handle_cursor(self,g,k):
         if k=='rotate':return self.rotation_cursor
-        i=g.model; a=self.mapFromScene(g.mapToScene(QPointF(i.w if k[0]>0 else 0,i.h if k[1]>0 else 0)))
-        b=self.mapFromScene(g.mapToScene(QPointF(0 if k[0]>0 else i.w,0 if k[1]>0 else i.h)))
+        _,pts,_=self.handles(); a=pts[k]; b=pts[(-k[0],-k[1])]
         shapes=(Qt.CursorShape.SizeHorCursor,Qt.CursorShape.SizeFDiagCursor,Qt.CursorShape.SizeVerCursor,Qt.CursorShape.SizeBDiagCursor)
         return QCursor(shapes[resize_cursor_index(a.x()-b.x(),a.y()-b.y())])
     def update_handle_cursor(self,pos):
@@ -70,18 +63,32 @@ class Canvas(QGraphicsView):
     def fit(self): self.fitInView(self.scene().sceneRect(),Qt.AspectRatioMode.KeepAspectRatio)
     def resizeEvent(self,e): super().resizeEvent(e); self.fit()
     def handles(self):
-        selected=[g for g in self.scene().selectedItems() if isinstance(g,ArtItem)]
-        if len(selected)!=1 or selected[0].model.locked:return None,{},None
-        g=selected[0]; i=g.model
-        pts={c:self.mapFromScene(g.mapToScene(QPointF(i.w if c[0]>0 else 0,i.h if c[1]>0 else 0))) for c in self.corners}
-        top=self.mapFromScene(g.mapToScene(QPointF(i.w/2,0))); center=self.mapFromScene(g.mapToScene(QPointF(i.w/2,i.h/2)))
+        selected=self.window.selected_models()
+        if not selected or any(i.locked for i in selected):return None,{},None
+        if len(selected)==1:
+            i=selected[0];g=self.window.graphics[i.id]
+            pts={c:self.mapFromScene(g.mapToScene(QPointF(i.w if c[0]>0 else 0,i.h if c[1]>0 else 0))) for c in self.corners}
+            top=self.mapFromScene(g.mapToScene(QPointF(i.w/2,0))); center=self.mapFromScene(g.mapToScene(QPointF(i.w/2,i.h/2)))
+        else:
+            g=self.window.graphics[selected[0].id]; l,t,r,b=comp.bounds(selected)
+            pts={c:self.mapFromScene(QPointF(r if c[0]>0 else l,b if c[1]>0 else t)) for c in self.corners}
+            top=self.mapFromScene(QPointF((l+r)/2,t));center=self.mapFromScene(QPointF((l+r)/2,(t+b)/2))
         delta=QPointF(top.x()-center.x(),top.y()-center.y()); length=max(1,(delta.x()**2+delta.y()**2)**.5); rot=QPointF(top.x(),top.y())+delta*(24/length)
         return g,{**pts,'rotate':rot},top
     def drawForeground(self,p,rect):
+        # Snap guides in scene coordinates, handles in viewport coordinates.
+        p.save();pen=QPen(QColor('#28a7a0'),1,Qt.PenStyle.DashLine);pen.setCosmetic(True);p.setPen(pen)
+        x,y=self.snap_lines
+        if x is not None:p.drawLine(QPointF(x,0),QPointF(x,self.window.doc.height))
+        if y is not None:p.drawLine(QPointF(0,y),QPointF(self.window.doc.width,y))
+        if self.marquee:
+            start,end,_=self.marquee;brush=QColor('#2979db');brush.setAlpha(30);p.setBrush(brush);p.setPen(QPen(QColor('#2979db'),0,Qt.PenStyle.DashLine));p.drawRect(QRectF(start,end).normalized())
+        p.restore()
         g,pts,top=self.handles()
         if not g:return
-        # Draw in viewport coordinates so handles remain usable at any zoom.
         p.save(); p.resetTransform(); p.setPen(QPen(QColor('#2979db'),1.5)); p.setBrush(QColor('white'))
+        if len(self.window.selected_models())>1:
+            p.setBrush(Qt.BrushStyle.NoBrush);p.drawRect(QRectF(QPointF(pts[(-1,-1)]),QPointF(pts[(1,1)])).normalized());p.setBrush(QColor('white'))
         p.drawLine(QPointF(top.x(),top.y()),pts['rotate'])
         for k,pt in pts.items():
             box=QRectF(pt.x()-4.5,pt.y()-4.5,9,9)
@@ -94,40 +101,103 @@ class Canvas(QGraphicsView):
             if (pos.x()-pt.x())**2+(pos.y()-pt.y())**2<=81:return g,k
         return None,None
     def mousePressEvent(self,e):
-        if e.button()==Qt.MouseButton.LeftButton:
-            g,k=self.hit(e.position())
-            if g:
-                self.setFocus(); self.viewport().setCursor(self.handle_cursor(g,k)); self.gesture=(g,k,copy.deepcopy(g.model),self.mapToScene(e.position().toPoint())); e.accept();return
-        super().mousePressEvent(e)
+        if e.button()!=Qt.MouseButton.LeftButton:return super().mousePressEvent(e)
+        self.setFocus();pos=self.mapToScene(e.position().toPoint());mods=e.modifiers()
+        toggle=bool(mods & (Qt.KeyboardModifier.ShiftModifier|Qt.KeyboardModifier.ControlModifier))
+        g,k=self.hit(e.position())
+        if g:
+            self.viewport().setCursor(self.handle_cursor(g,k));self.gesture=(k,copy.deepcopy(self.window.selected_models()),pos);e.accept();return
+        hit=next((g for g in self.items(e.position().toPoint()) if isinstance(g,ArtItem)),None)
+        if hit:
+            ids=set(self.window.selected_ids());unit=set(comp.expand_selection(self.window.doc.items,[hit.model.id]))
+            if toggle:ids=ids-unit if unit<=ids else ids|unit
+            elif not unit<=ids:ids=unit
+            self.window.select_ids(ids)
+            selected=self.window.selected_models()
+            if not toggle and selected and not any(i.locked for i in selected):
+                self.move_gesture=(copy.deepcopy(selected),pos,tuple(unit));self.viewport().setCursor(Qt.CursorShape.SizeAllCursor)
+            e.accept();return
+        self.marquee=(pos,pos,set(self.window.selected_ids()) if toggle else set())
+        if not toggle:self.window.select_ids([])
+        e.accept()
+    def apply_models(self,models):
+        for old in models:
+            g=self.window.graphics[old.id]
+            for attr in ('x','y','w','h','rotation','font_size'):setattr(g.model,attr,getattr(old,attr))
+            g.sync()
+        self.viewport().update()
     def mouseMoveEvent(self,e):
+        pos=self.mapToScene(e.position().toPoint());mods=e.modifiers()
+        if self.marquee:
+            start,_,initial=self.marquee;self.marquee=(start,pos,initial);self.viewport().update();e.accept();return
+        if self.move_gesture:
+            old,start,_=self.move_gesture;dx,dy=pos.x()-start.x(),pos.y()-start.y();models=copy.deepcopy(old)
+            if abs(dx)+abs(dy)<.01:
+                self.snap_lines=(None,None);self.apply_models(models);e.accept();return
+            if not mods & Qt.KeyboardModifier.AltModifier:
+                dx,dy,*lines=self.window.snap_move(old,dx,dy);self.snap_lines=tuple(lines)
+            else:self.snap_lines=(None,None)
+            comp.translate(models,dx,dy);self.apply_models(models);e.accept();return
         if self.gesture:
-            g,k,old,start=self.gesture; pos=self.mapToScene(e.position().toPoint()); i=g.model
-            if k=='rotate':
-                delta=rotation_delta((old.x+old.w/2,old.y+old.h/2),(start.x(),start.y()),(pos.x(),pos.y()))
-                angle=(old.rotation+delta+180)%360-180
-                if e.modifiers() & Qt.KeyboardModifier.ShiftModifier:angle=round(angle/15)*15
-                i.rotation=angle
+            k,old,start=self.gesture;models=copy.deepcopy(old)
+            if len(old)==1:
+                i=models[0];original=old[0]
+                if k=='rotate':
+                    delta=rotation_delta((i.x+i.w/2,i.y+i.h/2),(start.x(),start.y()),(pos.x(),pos.y()));angle=(i.rotation+delta+180)%360-180
+                    if mods & Qt.KeyboardModifier.ShiftModifier:angle=round(angle/15)*15
+                    i.rotation=angle
+                else:
+                    keep=(i.kind=='art' and self.window.keep.isChecked()) or bool(mods & Qt.KeyboardModifier.ShiftModifier)
+                    corner=local_to_world(original,original.w if k[0]>0 else 0,original.h if k[1]>0 else 0)
+                    i.x,i.y,i.w,i.h=resized(original,k,(pos.x()+corner[0]-start.x(),pos.y()+corner[1]-start.y()),keep)
             else:
-                keep=self.window.keep.isChecked() if old.kind=='art' else False
-                if e.modifiers() & Qt.KeyboardModifier.ShiftModifier:keep=True
-                corner=local_to_world(old,old.w if k[0]>0 else 0,old.h if k[1]>0 else 0)
-                i.x,i.y,i.w,i.h=resized(old,k,(pos.x()+corner[0]-start.x(),pos.y()+corner[1]-start.y()),keep)
-            g.sync(); self.viewport().update(); e.accept();return
-        # Qt's scene hover processing can reset the viewport cursor. Apply the
-        # handle cursor after the base handler, not before it.
+                l,t,r,b=comp.bounds(old);center=((l+r)/2,(t+b)/2)
+                if k=='rotate':
+                    angle=rotation_delta(center,(start.x(),start.y()),(pos.x(),pos.y()))
+                    if mods & Qt.KeyboardModifier.ShiftModifier:angle=round(angle/15)*15
+                    comp.transform(models,center,angle=angle)
+                else:
+                    anchor=(l if k[0]>0 else r,t if k[1]>0 else b);vx,vy=k[0]*(r-l),k[1]*(b-t)
+                    scale=1+((pos.x()-start.x())*vx+(pos.y()-start.y())*vy)/max(1,vx*vx+vy*vy)
+                    minimum=max([2.16/min(i.w,i.h) for i in old]+[1/i.font_size for i in old if i.kind=='text']);maximum=min([1440/max(i.w,i.h) for i in old]+[144/i.font_size for i in old if i.kind=='text'])
+                    comp.transform(models,anchor,scale=max(minimum,min(maximum,scale)))
+            self.apply_models(models);e.accept();return
         super().mouseMoveEvent(e)
         if not e.buttons():self.update_handle_cursor(e.position())
     def mouseReleaseEvent(self,e):
-        if self.gesture and e.button()==Qt.MouseButton.LeftButton:
-            _,k,_,_=self.gesture; self.gesture=None; self.window.changed('Rotate object' if k=='rotate' else 'Resize object'); self.viewport().update(); self.update_handle_cursor(e.position()); e.accept();return
+        if e.button()==Qt.MouseButton.LeftButton and (self.gesture or self.move_gesture):
+            label=('Rotate selection' if self.gesture[0]=='rotate' else 'Resize selection') if self.gesture else 'Move objects'
+            if self.move_gesture and self.window.doc==self.window.baseline:self.window.select_ids(self.move_gesture[2])
+            self.gesture=None;self.move_gesture=None;self.snap_lines=(None,None);self.window.changed(label);self.viewport().update();self.update_handle_cursor(e.position());e.accept();return
+        if self.marquee and e.button()==Qt.MouseButton.LeftButton:
+            start,_,initial=self.marquee;end=self.mapToScene(e.position().toPoint());self.marquee=None;rect=QRectF(start,end).normalized()
+            hits={g.model.id for g in self.scene().items(rect,Qt.ItemSelectionMode.IntersectsItemShape) if isinstance(g,ArtItem)} if rect.width()>0 and rect.height()>0 else set()
+            self.window.select_ids(hits|initial);self.viewport().update();e.accept();return
         super().mouseReleaseEvent(e)
+    def dragEnterEvent(self,e):
+        if self.artwork_paths(e.mimeData()):e.acceptProposedAction()
+        else:e.ignore()
+    def dragMoveEvent(self,e):
+        if self.artwork_paths(e.mimeData()):e.acceptProposedAction()
+        else:e.ignore()
+    def dropEvent(self,e):
+        paths=self.artwork_paths(e.mimeData())
+        if paths:
+            pos=self.mapToScene(e.position().toPoint());self.window.import_paths(paths,(pos.x(),pos.y()));e.acceptProposedAction()
+        else:e.ignore()
+    @staticmethod
+    def artwork_paths(mime):
+        return [Path(u.toLocalFile()) for u in mime.urls() if u.isLocalFile() and Path(u.toLocalFile()).suffix.lower() in ('.svg','.png','.jpg','.jpeg')] if mime.hasUrls() else []
     def keyPressEvent(self,e):
-        if e.key()==Qt.Key.Key_Escape and self.gesture:
-            g,_,old,_=self.gesture; self.gesture=None
-            for attr in ('x','y','w','h','rotation'):setattr(g.model,attr,getattr(old,attr))
-            g.sync();self.viewport().update();self.viewport().unsetCursor();e.accept();return
+        if e.key()==Qt.Key.Key_Escape:
+            if self.gesture or self.move_gesture:
+                old=self.gesture[1] if self.gesture else self.move_gesture[0];self.gesture=None;self.move_gesture=None;self.snap_lines=(None,None);self.apply_models(old);self.viewport().unsetCursor()
+            elif self.marquee:
+                _,_,initial=self.marquee;self.marquee=None;self.window.select_ids(initial)
+            else:self.window.select_ids([])
+            e.accept();return
         directions={Qt.Key.Key_Left:(-1,0),Qt.Key.Key_Right:(1,0),Qt.Key.Key_Up:(0,-1),Qt.Key.Key_Down:(0,1)}
-        if e.key() in directions and not self.gesture:
+        if e.key() in directions and not self.gesture and not self.move_gesture:
             x,y=directions[e.key()]; step=7.2 if e.modifiers() & Qt.KeyboardModifier.ShiftModifier else .72
             if self.window.nudge(x*step,y*step):e.accept();return
         super().keyPressEvent(e)
@@ -145,12 +215,12 @@ class MainWindow(QMainWindow):
         super().__init__(); self.resize(1280,680)
         self.settings=QSettings(); self.doc=Document.blank(); self.path=None; self.dirty=False; self.loading=False
         root=Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
-        self.library=Library(root/'artwork'); self.providers={p.name:p for p in (SVGRepoProvider(),IconifyProvider())}; self.jobs=set(); self.guide_items=[]; self.cache=PreviewCache()
+        self.template_dir=root/'templates'; self.template_dir.mkdir(parents=True,exist_ok=True); self.library=Library(root/'artwork'); self.providers={p.name:p for p in (SVGRepoProvider(),IconifyProvider())}; self.jobs=set(); self.guide_items=[]; self.cache=PreviewCache()
         self.thumb_cache=PreviewCache(32*1024*1024); self.thumb_queue=[]; self.thumb_job=None; self.thumb_key=None; self.thumb_failures=set(); self.thumb_timer=QTimer(self); self.thumb_timer.setSingleShot(True); self.thumb_timer.timeout.connect(self.next_thumbnail)
         self.thumb_pool=QThreadPool(self); self.thumb_pool.setMaxThreadCount(1)
         self.undo=QUndoStack(self); self.undo.setUndoLimit(100); self.baseline=snapshot(self.doc); self.baseline_selection=None
         self.undo.cleanChanged.connect(self.history_clean_changed)
-        self.profile=self.read_profile(); self.scene=QGraphicsScene(self); self.canvas=Canvas(self.scene,self)
+        self.snap_enabled=self.settings.value('snap/enabled',False,type=bool);self.snap_objects=self.settings.value('snap/objects',True,type=bool);self.snap_page=self.settings.value('snap/page',True,type=bool);self.snap_margins=self.settings.value('snap/margins',True,type=bool);self.grid_visible=self.settings.value('snap/grid_visible',False,type=bool);self.snap_grid=self.settings.value('snap/grid',False,type=bool);self.grid_step=self.read_grid_step();self.profile=self.read_profile(); self.scene=QGraphicsScene(self); self.canvas=Canvas(self.scene,self)
         self.scene.selectionChanged.connect(self.refresh_properties)
         self.build_ui(); self.build_menu(); self.rebuild(); self.reset_history(); self.refresh_library(); self.update_title()
         self.apply_appearance(); self.update_download_button(); QApplication.instance().styleHints().colorSchemeChanged.connect(self.system_appearance_changed)
@@ -180,14 +250,14 @@ class MainWindow(QMainWindow):
         middle=QWidget(); m=QVBoxLayout(middle); top=QHBoxLayout(); m.addLayout(top)
         self.page_label=QLabel(); top.addWidget(self.page_label); top.addStretch()
         self.guides=QCheckBox('Show guides'); self.guides.setChecked(True); self.guides.toggled.connect(self.draw_guides); top.addWidget(self.guides)
-        self.button('Fit',self.canvas.fit,top); m.addWidget(self.canvas,1)
+        self.snap_check=QCheckBox('Snap');self.snap_check.setChecked(self.snap_enabled);self.snap_check.toggled.connect(self.toggle_snap);top.addWidget(self.snap_check);self.button('Fit',self.canvas.fit,top); m.addWidget(self.canvas,1)
         hint=QLabel('Blue: postage / postal clear zone   •   Red: printer margin guides\nGuides are never printed. Drag objects or enter exact positions.'); hint.setWordWrap(True); m.addWidget(hint)
         split.addWidget(middle)
         right=QWidget(); r=QVBoxLayout(right); r.addWidget(QLabel('OBJECTS (topmost first)'))
-        self.layers=QListWidget(); self.layers.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection); r.addWidget(self.layers,1); self.layers.currentItemChanged.connect(self.layer_selected)
+        self.layers=QListWidget(); self.layers.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection); r.addWidget(self.layers,1); self.layers.itemSelectionChanged.connect(self.layer_selected)
         buttons=QHBoxLayout(); r.addLayout(buttons); self.button('Text',self.add_text,buttons); self.button('Duplicate',self.duplicate,buttons); self.button('Delete',self.delete,buttons)
         z=QHBoxLayout(); r.addLayout(z); self.button('Bring forward',lambda:self.move_layer(1),z); self.button('Send back',lambda:self.move_layer(-1),z)
-        self.props=QWidget(); f=QFormLayout(self.props); r.addWidget(self.props)
+        self.selection_label=QLabel('No selection');r.addWidget(self.selection_label);self.props=QWidget(); f=QFormLayout(self.props); r.addWidget(self.props)
         self.name=QLineEdit(); f.addRow('Name',self.name)
         self.fields={}
         for key,label,lo,hi in [('x','X (in)',-20,20),('y','Y (in)',-20,20),('w','Width (in)',0.03,20),('h','Height (in)',0.03,20),('rotation','Rotation (°)',-360,360),('font_size','Font (pt)',1,144)]:
@@ -203,22 +273,27 @@ class MainWindow(QMainWindow):
         if shortcut:a.setShortcut(shortcut)
         return a
     def build_menu(self):
-        file=self.menuBar().addMenu('&File'); self.action(file,'New',self.new,'Ctrl+N'); self.action(file,'Open…',self.open_dialog,'Ctrl+O'); self.recent_menu=file.addMenu('Recent files'); self.refresh_recent(); self.action(file,'Save',self.save,'Ctrl+S'); self.action(file,'Save as…',lambda:self.save(True),'Ctrl+Shift+S'); file.addSeparator(); self.action(file,'Print…',lambda:self.print_document(False),'Ctrl+P'); self.action(file,'Export PDF…',lambda:self.pdf(False)); self.action(file,'Print calibration…',lambda:self.print_document(True)); self.action(file,'Export calibration PDF…',lambda:self.pdf(True)); file.addSeparator(); self.action(file,'Exit',self.close)
+        file=self.menuBar().addMenu('&File'); self.action(file,'New',self.new,'Ctrl+N'); self.action(file,'Open…',self.open_dialog,'Ctrl+O');self.action(file,'New from template…',self.new_from_template);self.action(file,'Save as template…',self.save_template); self.recent_menu=file.addMenu('Recent files'); self.refresh_recent(); self.action(file,'Save',self.save,'Ctrl+S'); self.action(file,'Save as…',lambda:self.save(True),'Ctrl+Shift+S'); file.addSeparator(); self.action(file,'Print…',lambda:self.print_document(False),'Ctrl+P'); self.action(file,'Export PDF…',lambda:self.pdf(False)); self.action(file,'Print calibration…',lambda:self.print_document(True)); self.action(file,'Export calibration PDF…',lambda:self.pdf(True)); file.addSeparator(); self.action(file,'Exit',self.close)
         edit=self.menuBar().addMenu('&Edit'); edit.addAction(self.undo.createUndoAction(self,'Undo')); edit.addAction(self.undo.createRedoAction(self,'Redo')); edit.addSeparator()
-        self.action(edit,'Copy object',self.copy_object); self.action(edit,'Cut object',self.cut_object); self.action(edit,'Paste object',self.paste_object); self.action(edit,'Paste in place',lambda:self.paste_object(True)); self.action(edit,'Duplicate object',self.duplicate); self.action(edit,'Delete object',self.delete); edit.addSeparator(); self.action(edit,'Keyboard shortcuts…',self.shortcut_help)
+        self.action(edit,'Copy selection',self.copy_object); self.action(edit,'Cut selection',self.cut_object); self.action(edit,'Paste selection',self.paste_object); self.action(edit,'Paste in place',lambda:self.paste_object(True)); self.action(edit,'Duplicate selection',self.duplicate); self.action(edit,'Delete selection',self.delete); edit.addSeparator(); self.action(edit,'Keyboard shortcuts…',self.shortcut_help)
         # Scope document shortcuts to canvas/layers; text and numeric widgets retain native editing.
         for widget in (self.canvas,self.layers):
-            for keys,fn in [('Delete',self.delete),('Ctrl+D',self.duplicate),('Ctrl+C',self.copy_object),('Ctrl+X',self.cut_object),('Ctrl+V',lambda:self.paste_object()),('Ctrl+Shift+V',lambda:self.paste_object(True)),('Ctrl+Z',self.undo.undo),('Ctrl+Y',self.undo.redo),('Ctrl+Shift+Z',self.undo.redo)]:
+            for keys,fn in [('Delete',self.delete),('Ctrl+D',self.duplicate),('Ctrl+C',self.copy_object),('Ctrl+X',self.cut_object),('Ctrl+V',lambda:self.paste_object()),('Ctrl+Shift+V',lambda:self.paste_object(True)),('Ctrl+Z',self.undo.undo),('Ctrl+Y',self.undo.redo),('Ctrl+Shift+Z',self.undo.redo),('Ctrl+A',lambda:self.select_ids([i.id for i in self.doc.items])),('Ctrl+G',self.group_selection),('Ctrl+Shift+G',self.ungroup_selection)]:
                 a=QAction(widget); a.setShortcut(keys); a.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut); a.triggered.connect(fn); widget.addAction(a)
+        compose=self.menuBar().addMenu('&Arrange');self.action(compose,'Group (Ctrl+G)',self.group_selection);self.action(compose,'Ungroup (Ctrl+Shift+G)',self.ungroup_selection);self.action(compose,'Lock selection',lambda:self.lock_selection(True));self.action(compose,'Unlock selection',lambda:self.lock_selection(False));compose.addSeparator()
+        for title,page in [('Align selection',False),('Align to page',True)]:
+            menu=compose.addMenu(title)
+            for label,mode in [('Left','left'),('Horizontal center','hcenter'),('Right','right'),('Top','top'),('Vertical center','vcenter'),('Bottom','bottom')]:self.action(menu,label,lambda mode=mode,page=page:self.align_selection(mode,page))
+        self.action(compose,'Distribute horizontally (equal gaps)',lambda:self.distribute_selection(0));self.action(compose,'Distribute vertically (equal gaps)',lambda:self.distribute_selection(1));self.action(compose,'Grid and snapping…',self.edit_snapping)
         modes=file.addMenu('Print with rendering mode');
         for label,dpi in [('Vector',0),('Raster — 300 DPI',300),('Raster — 600 DPI',600)]:self.action(modes,label,lambda dpi=dpi:self.print_document(False,dpi))
-        help_menu=self.menuBar().addMenu('&Help'); self.action(help_menu,'About',lambda:QMessageBox.about(self,'About Envelope Studio','Envelope Studio 0.4.1<br>Icons from <a href="https://www.svgrepo.com">SVG Repo</a>.<br>Individual artwork licenses apply.'))
+        help_menu=self.menuBar().addMenu('&Help'); self.action(help_menu,'About',lambda:QMessageBox.about(self,'About Envelope Studio','Envelope Studio 0.5.0<br>Icons from <a href="https://www.svgrepo.com">SVG Repo</a>.<br>Individual artwork licenses apply.'))
         settings=self.menuBar().addMenu('&Settings'); self.action(settings,'Printer profile…',self.edit_profile); self.action(settings,'Envelope size…',self.edit_size)
         appearance=settings.addMenu('Appearance'); self.appearance_group=QActionGroup(self); self.appearance_group.setExclusive(True)
         for label,mode in [('Follow system','system'),('Light','light'),('Dark','dark')]:
             a=QAction(label,self); a.setCheckable(True); a.setChecked(mode==self.settings.value('appearance','system')); a.triggered.connect(lambda checked=False,mode=mode:self.set_appearance(mode)); self.appearance_group.addAction(a); appearance.addAction(a)
     def shortcut_help(self):
-        QMessageBox.information(self,'Keyboard shortcuts','Canvas or object list: Ctrl+C copy, Ctrl+X cut, Ctrl+V paste, Ctrl+Shift+V paste in place, Ctrl+D duplicate, Delete remove, Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo.\n\nCanvas: arrow keys move 0.01 in; Shift+arrow moves 0.1 in. Shift while rotating snaps to 15°. Shift while resizing preserves box proportions. Escape cancels a handle drag.\n\nText fields retain their normal editing keys.')
+        QMessageBox.information(self,'Keyboard shortcuts','Canvas or object list: Ctrl+C copy, Ctrl+X cut, Ctrl+V paste, Ctrl+Shift+V paste in place, Ctrl+D duplicate, Delete remove, Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo.\n\nCanvas: arrow keys move 0.01 in; Shift+arrow moves 0.1 in. Shift while rotating snaps to 15°. Shift while resizing preserves box proportions. Escape cancels a drag or clears selection. Shift/Ctrl+click toggles selection; drag empty space for marquee. Ctrl+A selects all; Ctrl+G groups; Ctrl+Shift+G ungroups. Hold Alt to bypass snapping while moving.\n\nText fields retain their normal editing keys.')
     def read_profile(self,name=None):
         name=name or self.settings.value('printer_name','')
         try:return Profile(**json.loads(self.settings.value('profiles/'+str(name),'{}')))
@@ -229,10 +304,10 @@ class MainWindow(QMainWindow):
     def history_clean_changed(self,clean):
         self.dirty=not clean; self.update_title()
     def reset_history(self):
-        self.undo.clear(); self.baseline=snapshot(self.doc); self.baseline_selection=self.selected_id(); self.undo.setClean(); self.history_clean_changed(True)
+        self.undo.clear(); self.baseline=snapshot(self.doc); self.baseline_selection=self.selected_ids(); self.undo.setClean(); self.history_clean_changed(True)
     def record_edit(self,label,merge_key=None):
         if self.doc==self.baseline:return
-        after=snapshot(self.doc); selected=self.selected_id()
+        after=snapshot(self.doc); selected=self.selected_ids()
         self.undo.push(EditCommand(self,self.baseline,after,self.baseline_selection,selected,label,merge_key))
         self.baseline=after; self.baseline_selection=selected; self.history_clean_changed(self.undo.isClean())
     def changed(self,label='Edit document'):
@@ -245,32 +320,94 @@ class MainWindow(QMainWindow):
         if self.settings.value('appearance','system')=='system':QTimer.singleShot(0,self.apply_appearance)
     def apply_appearance(self):
         dark=apply_theme(self.settings.value('appearance','system')); self.canvas.setBackgroundBrush(QColor('#42464e' if dark else '#e0e4e9'))
+    def selected_ids(self):
+        ids={g.model.id for g in self.scene.selectedItems() if isinstance(g,ArtItem)}
+        return tuple(i.id for i in self.doc.items if i.id in ids)
+    def selected_models(self):
+        ids=set(self.selected_ids());return [i for i in self.doc.items if i.id in ids]
+    def select_ids(self,ids,expand=True):
+        ids=set(comp.expand_selection(self.doc.items,ids) if expand else ids);previous=self.loading;self.loading=True
+        try:
+            for key,g in self.graphics.items():g.setSelected(key in ids)
+        finally:self.loading=previous
+        self.refresh_properties();self.canvas.viewport().update()
     def copy_object(self):
-        g=self.selected()
-        if not g:return
-        mime=QMimeData(); mime.setData(MIME,QByteArray(clipboard_encode(self.doc,g.model)))
-        if g.model.kind=='text':mime.setText(g.model.text)
+        items=self.selected_models()
+        if not items:return
+        mime=QMimeData();mime.setData(MULTI_MIME,QByteArray(selection_encode(self.doc,items)))
+        if len(items)==1:
+            mime.setData(MIME,QByteArray(clipboard_encode(self.doc,items[0])))
+            if items[0].kind=='text':mime.setText(items[0].text)
         QApplication.clipboard().setMimeData(mime)
     def cut_object(self):
-        g=self.selected()
-        if g and not g.model.locked:self.copy_object();self.delete('Cut object')
+        items=self.selected_models()
+        if items and not any(i.locked for i in items):self.copy_object();self.delete('Cut selection')
     def paste_object(self,in_place=False):
         mime=QApplication.clipboard().mimeData()
         if not mime:return
         try:
-            if mime.hasFormat(MIME):
-                staged=snapshot(self.doc); i=clipboard_decode(bytes(mime.data(MIME)),staged)
-                if i.kind=='art':Renderer(staged).asset(i.asset); self.doc.assets[i.asset]=staged.assets[i.asset]; self.doc.metadata[i.asset]=staged.metadata.get(i.asset,{})
-            elif mime.hasText():i=Item(text=mime.text(),name='Pasted text',x=36,y=90)
+            staged=snapshot(self.doc)
+            if mime.hasFormat(MULTI_MIME):items=selection_decode(bytes(mime.data(MULTI_MIME)),staged)
+            elif mime.hasFormat(MIME):items=[clipboard_decode(bytes(mime.data(MIME)),staged)]
+            elif mime.hasText():items=[Item(text=mime.text(),name='Pasted text',x=36,y=90)]
             else:return
-            if not in_place:i.x,i.y=paste_position(i,self.doc.items,self.doc.width,self.doc.height)
-            self.doc.items.append(i); self.rebuild(i.id); self.changed('Paste object'); self.statusBar().showMessage(f'Pasted {i.name} — selected',4000)
+            renderer=Renderer(staged)
+            for i in items:
+                if i.kind=='art':renderer.asset(i.asset)
+            if not in_place:comp.translate(items,*comp.paste_delta(items,self.doc.items,self.doc.width,self.doc.height))
+            staged.items.extend(items);self.doc=staged;self.rebuild([i.id for i in items]);self.changed('Paste selection');self.statusBar().showMessage(f'Pasted {len(items)} object(s) — selected',4000)
         except Exception as e:self.error(e)
     def nudge(self,dx,dy):
-        items=[g for g in self.scene.selectedItems() if isinstance(g,ArtItem) and not g.model.locked]
-        if not items:return False
-        for g in items:g.model.x+=dx; g.model.y+=dy; g.sync()
-        self.record_edit('Nudge objects',('nudge',tuple(sorted(g.model.id for g in items)))); self.refresh_properties(); self.canvas.viewport().update();return True
+        items=self.selected_models()
+        if not items or any(i.locked for i in items):return False
+        comp.translate(items,dx,dy)
+        for i in items:self.graphics[i.id].sync()
+        self.record_edit('Nudge objects',('nudge',self.selected_ids()));self.refresh_properties();self.canvas.viewport().update();return True
+    def composition_edit(self,label,fn):
+        items=self.selected_models();ids=self.selected_ids()
+        if fn(items):self.rebuild(ids);self.changed(label)
+        else:self.statusBar().showMessage('Select sufficient unlocked objects or groups for this operation.',4000)
+    def group_selection(self):self.composition_edit('Group selection',comp.group)
+    def ungroup_selection(self):self.composition_edit('Ungroup selection',comp.ungroup)
+    def lock_selection(self,value):
+        def apply(items):
+            for i in items:i.locked=value
+            return bool(items)
+        self.composition_edit('Lock selection' if value else 'Unlock selection',apply)
+    def align_selection(self,mode,page=False):
+        self.composition_edit('Align selection',lambda items:comp.align(items,mode,(0,0,self.doc.width,self.doc.height) if page else None))
+    def distribute_selection(self,axis):self.composition_edit('Distribute selection',lambda items:comp.distribute(items,axis))
+    def read_grid_step(self):
+        try:return max(1.8,min(144,float(self.settings.value('snap/grid_step',18))))
+        except (ValueError,TypeError):return 18
+    def toggle_snap(self,value):self.snap_enabled=value;self.settings.setValue('snap/enabled',value)
+    def edit_snapping(self):
+        d=QDialog(self);d.setWindowTitle('Grid and snapping');f=QFormLayout(d);checks={}
+        for attr,label in [('snap_enabled','Enable move snapping'),('snap_objects','Object edges and centers'),('snap_page','Page edges and centers'),('snap_margins','Printer margin guides'),('snap_grid','Grid intersections'),('grid_visible','Show grid')]:
+            c=QCheckBox();c.setChecked(getattr(self,attr));f.addRow(label,c);checks[attr]=c
+        step=QDoubleSpinBox();step.setRange(.025,2);step.setDecimals(3);step.setValue(self.grid_step/72);f.addRow('Grid spacing (in)',step)
+        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel);buttons.accepted.connect(d.accept);buttons.rejected.connect(d.reject);f.addRow(buttons)
+        if d.exec():
+            for attr,c in checks.items():setattr(self,attr,c.isChecked())
+            self.grid_step=step.value()*72
+            for attr,key in [('snap_enabled','enabled'),('snap_objects','objects'),('snap_page','page'),('snap_margins','margins'),('snap_grid','grid'),('grid_visible','grid_visible'),('grid_step','grid_step')]:self.settings.setValue('snap/'+key,getattr(self,attr))
+            self.snap_check.setChecked(self.snap_enabled);self.draw_guides()
+    def margin_bounds(self):
+        p=self.profile;l,t,r,b=p.left,p.top,p.right,p.bottom
+        if p.rotation==180:l,t,r,b=r,b,l,t
+        sign=-1 if p.rotation==180 else 1
+        return l-sign*p.dx,t-sign*p.dy,self.doc.width-r-sign*p.dx,self.doc.height-b-sign*p.dy
+    def snap_move(self,old,dx,dy):
+        if not self.snap_enabled:return dx,dy,None,None
+        xs=[];ys=[]
+        def add(b):xs.extend([b[0],(b[0]+b[2])/2,b[2]]);ys.extend([b[1],(b[1]+b[3])/2,b[3]])
+        if self.snap_page:add((0,0,self.doc.width,self.doc.height))
+        if self.snap_margins:add(self.margin_bounds())
+        if self.snap_objects:
+            ids={i.id for i in old}
+            for u in comp.units([i for i in self.doc.items if i.id not in ids]):add(comp.bounds(u))
+        tolerance=6/max(.001,abs(self.canvas.transform().m11()))
+        return comp.snap_delta(comp.bounds(old),dx,dy,xs,ys,tolerance,self.grid_step if self.snap_grid else 0)
     def configure_grid(self,widget):
         widget.setViewMode(QListView.ViewMode.IconMode); widget.setMovement(QListView.Movement.Static); widget.setResizeMode(QListView.ResizeMode.Adjust); widget.setWrapping(True); widget.setWordWrap(True); widget.setUniformItemSizes(False); widget.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
     def resize_thumbnails(self,size):
@@ -298,13 +435,19 @@ class MainWindow(QMainWindow):
             g=ArtItem(i,self.renderer,self.changed); g.setZValue(z); self.scene.addItem(g); self.graphics[i.id]=g
         self.layers.clear()
         for i in reversed(self.doc.items):
-            row=QListWidgetItem(('🔒 ' if i.locked else '')+i.name); row.setData(Qt.ItemDataRole.UserRole,i.id); self.layers.addItem(row)
+            row=QListWidgetItem(self.layer_label(i)); row.setData(Qt.ItemDataRole.UserRole,i.id); self.layers.addItem(row)
         self.page_label.setText(f'{w/72:.3f} × {h/72:.3f} in')
-        if select in self.graphics:self.graphics[select].setSelected(True)
+        for key in comp.expand_selection(self.doc.items,[select] if isinstance(select,str) else (select or [])):
+            self.graphics[key].setSelected(True)
         self.loading=False; self.draw_guides(); self.refresh_properties(); self.canvas.fit(); self.canvas.viewport().update()
     def draw_guides(self,*_):
         for g in self.guide_items:self.scene.removeItem(g)
         self.guide_items=[]
+        if self.grid_visible:
+            pen=QPen(QColor('#d3d6da'),0);pen.setCosmetic(True)
+            for axis,size in ((0,self.doc.width),(1,self.doc.height)):
+                for n in range(1,int(size/self.grid_step)+1):
+                    pos=n*self.grid_step;g=self.scene.addLine(pos,0,pos,self.doc.height,pen) if axis==0 else self.scene.addLine(0,pos,self.doc.width,pos,pen);g.setZValue(-9999);g.setAcceptedMouseButtons(Qt.MouseButton.NoButton);self.guide_items.append(g)
         if not self.guides.isChecked():return
         w,h=self.doc.width,self.doc.height; p=self.profile
         l,t,r,b=p.left,p.top,p.right,p.bottom
@@ -319,30 +462,33 @@ class MainWindow(QMainWindow):
             g=self.scene.addRect(rect,pen,QBrush(c) if shade else QBrush(Qt.BrushStyle.NoBrush)); g.setZValue(10000); g.setAcceptedMouseButtons(Qt.MouseButton.NoButton); self.guide_items.append(g)
     def selected(self):
         return next((g for g in self.scene.selectedItems() if isinstance(g,ArtItem)),None)
-    def layer_selected(self,row,*_):
-        if self.loading or not row:return
-        g=self.graphics.get(row.data(Qt.ItemDataRole.UserRole))
-        if g:self.scene.clearSelection(); g.setSelected(True)
+    @staticmethod
+    def layer_label(i):return ('🔒 ' if i.locked else '')+('▣ ' if i.group else '')+i.name
+    def layer_selected(self,*_):
+        if self.loading:return
+        ids={row.data(Qt.ItemDataRole.UserRole) for row in self.layers.selectedItems()}
+        if QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier:
+            removed=set(self.selected_ids())-ids
+            ids-=set(comp.expand_selection(self.doc.items,removed))
+        self.select_ids(ids)
     def refresh_properties(self,*_):
         if self.loading:return
-        self.loading=True; g=self.selected();
-        if self.doc==self.baseline:self.baseline_selection=g.model.id if g else None;
-        self.props.setEnabled(bool(g))
+        self.loading=True; ids=self.selected_ids();g=self.selected() if len(ids)==1 else None
+        if self.doc==self.baseline:self.baseline_selection=ids
+        self.props.setEnabled(bool(g)); self.selection_label.setText(f'{len(ids)} objects selected' if len(ids)>1 else ('1 object selected' if ids else 'No selection'))
+        for n in range(self.layers.count()):
+            row=self.layers.item(n);key=row.data(Qt.ItemDataRole.UserRole);row.setSelected(key in ids)
+            if key in self.graphics:row.setText(self.layer_label(self.graphics[key].model))
         if g:
-            i=g.model; self.name.setText(i.name)
-            for k,s in self.fields.items():s.setValue(getattr(i,k)/72 if k in ('x','y','w','h') else getattr(i,k))
-            self.font.setCurrentFont(QFont(i.font)); self.text.setPlainText(i.text); self.lock.setChecked(i.locked); self.fx.setChecked(i.flip_x); self.fy.setChecked(i.flip_y)
-            self.font.setEnabled(i.kind=='text'); self.text.setEnabled(i.kind=='text'); self.fields['font_size'].setEnabled(i.kind=='text')
-            for n in range(self.layers.count()):
-                row=self.layers.item(n)
-                if row.data(Qt.ItemDataRole.UserRole)==i.id:
-                    row.setText(('🔒 ' if i.locked else '')+i.name); self.layers.setCurrentItem(row); break
-        else:self.layers.setCurrentRow(-1)
+            i=g.model;self.name.setText(i.name)
+            for k,spin in self.fields.items():spin.setValue(getattr(i,k)/72 if k in ('x','y','w','h') else getattr(i,k))
+            self.font.setCurrentFont(QFont(i.font));self.text.setPlainText(i.text);self.lock.setChecked(i.locked);self.fx.setChecked(i.flip_x);self.fy.setChecked(i.flip_y)
+            self.font.setEnabled(i.kind=='text');self.text.setEnabled(i.kind=='text');self.fields['font_size'].setEnabled(i.kind=='text')
         self.loading=False
     def apply_properties(self,*_):
         if self.loading:return
         g=self.selected()
-        if not g:return
+        if not g or len(self.selected_ids())!=1:return
         i=g.model; self.loading=True
         oldw,oldh=i.w,i.h
         for k,s in self.fields.items():
@@ -353,24 +499,29 @@ class MainWindow(QMainWindow):
         i.name=self.name.text() or 'Object';
         if self.sender() is self.font:i.font=self.font.currentFont().family()
         i.text=self.text.toPlainText(); i.locked=self.lock.isChecked(); i.flip_x=self.fx.isChecked(); i.flip_y=self.fy.isChecked(); g.sync()
-        row=self.layers.currentItem()
-        if row:row.setText(('🔒 ' if i.locked else '')+i.name)
+        for row in self.layers.selectedItems():row.setText(self.layer_label(i))
         self.loading=False; self.record_edit("Edit text" if self.sender() is self.text else "Edit properties",("text",i.id) if self.sender() is self.text else None); self.canvas.viewport().update()
     def add_text(self):
         i=Item(text='New text',x=36,y=90); self.doc.items.append(i); self.rebuild(i.id); self.changed("Add text")
     def duplicate(self):
-        g=self.selected()
-        if g:
-            i=copy.deepcopy(g.model); i.id=uuid.uuid4().hex; i.name+=' copy'; i.x+=12;i.y+=12;i.locked=False; self.doc.items.append(i); self.rebuild(i.id); self.changed("Duplicate object")
-    def delete(self,label="Delete object"):
-        if not isinstance(label,str):label="Delete object"
-        g=self.selected()
-        if g and not g.model.locked:self.doc.items.remove(g.model); self.rebuild(); self.changed(label)
+        items=self.selected_models()
+        if items:
+            copies=comp.clone_items(items)
+            for i in copies:i.name+=' copy'
+            comp.translate(copies,*comp.paste_delta(copies,self.doc.items,self.doc.width,self.doc.height,12));self.doc.items.extend(copies);self.rebuild([i.id for i in copies]);self.changed('Duplicate selection')
+    def delete(self,label="Delete selection"):
+        if not isinstance(label,str):label='Delete selection'
+        items=self.selected_models()
+        if items and not any(i.locked for i in items):
+            ids={i.id for i in items};self.doc.items=[i for i in self.doc.items if i.id not in ids];self.rebuild();self.changed(label)
     def move_layer(self,direction):
-        g=self.selected()
-        if g:
-            n=self.doc.items.index(g.model); m=n+direction
-            if 0<=m<len(self.doc.items):self.doc.items[n],self.doc.items[m]=self.doc.items[m],self.doc.items[n]; self.rebuild(g.model.id); self.changed("Reorder object")
+        ids=set(self.selected_ids())
+        if not ids:return
+        seq=self.doc.items
+        for n in (range(len(seq)-2,-1,-1) if direction>0 else range(1,len(seq))):
+            m=n+direction
+            if seq[n].id in ids and seq[m].id not in ids:seq[n],seq[m]=seq[m],seq[n]
+        self.rebuild(ids);self.changed('Reorder selection')
     def refresh_library(self,*_):
         self.local_list.clear(); q=self.local_filter.text().lower()
         for path,meta in self.library.entries():
@@ -390,15 +541,24 @@ class MainWindow(QMainWindow):
             try:self.add_asset(*row.data(Qt.ItemDataRole.UserRole))
             except Exception as e:self.error(e)
     def import_art(self):
-        path,_=QFileDialog.getOpenFileName(self,'Import artwork','','Artwork (*.svg *.png *.jpg *.jpeg)')
-        if path:
+        paths,_=QFileDialog.getOpenFileNames(self,'Import artwork','','Artwork (*.svg *.png *.jpg *.jpeg)')
+        if paths:self.import_paths(paths)
+    def import_paths(self,paths,position=None):
+        staged=snapshot(self.doc);added=[];errors=[]
+        for path in paths:
             try:
                 p=Path(path)
                 if p.stat().st_size>MAX_ASSET:raise ValueError('Artwork too large.')
-                meta={'name':p.stem,'provider':'Local import'}; data=p.read_bytes();
+                meta={'name':p.stem,'provider':'Local import'};data=p.read_bytes()
                 if p.suffix.lower()=='.svg':data=validate_svg(data)
-                saved=self.library.store(data,p.suffix,meta); self.refresh_library(); self.add_asset(saved,meta)
-            except Exception as e:self.error(e)
+                key=staged.add_asset(data,p.suffix,meta);aw,ah=Renderer(staged).dimensions(key);scale=90/max(aw,ah)
+                self.library.store(data,p.suffix,meta);w,h=aw*scale,ah*scale
+                x,y=position or (45+w/2,100+h/2);offset=len(added)*7.2
+                i=Item(kind='art',name=p.stem,x=max(0,min(staged.width-w,x-w/2+offset)),y=max(0,min(staged.height-h,y-h/2+offset)),w=w,h=h,asset=key)
+                staged.items.append(i);added.append(i.id)
+            except Exception as e:errors.append(f'{Path(path).name}: {e}')
+        if added:self.doc=staged;self.rebuild(added);self.changed('Import artwork');self.refresh_library()
+        if errors:self.error('\n'.join(errors))
     def start_job(self,fn,success,failure=None):
         for b in (self.search_btn,self.preview_btn,self.download_btn,self.source,self.style):b.setEnabled(False)
         job=Job(fn); self.jobs.add(job); self.job_callback=success; self.job_failure=failure
@@ -569,6 +729,24 @@ class MainWindow(QMainWindow):
     def new(self):
         if self.jobs:self.error("Finish the artwork request before changing documents.");return
         if self.confirm_discard():self.doc=Document.blank(); self.path=None; self.dirty=False; self.rebuild(); self.reset_history(); self.update_title()
+    def save_template(self):
+        path,_=QFileDialog.getSaveFileName(self,'Save template',str(self.template_dir/'Untitled.envlpt'),'Envelope Studio template (*.envlpt)')
+        if not path:return
+        if not path.lower().endswith('.envlpt'):path+='.envlpt'
+        try:self.doc.save(path);self.statusBar().showMessage('Template saved — current document unchanged',4000)
+        except Exception as e:self.error(e)
+    def new_from_template(self):
+        if self.jobs:self.error('Finish the artwork request before changing documents.');return
+        path,_=QFileDialog.getOpenFileName(self,'New from template',str(self.template_dir),'Envelope Studio template (*.envlpt *.envlp)')
+        if path:self.load_template(path)
+    def load_template(self,path):
+        if not self.confirm_discard():return
+        try:
+            d=Document.load(path);renderer=Renderer(d)
+            for i in d.items:
+                if i.kind=='art':renderer.asset(i.asset)
+            self.doc=d;self.path=None;self.rebuild();self.reset_history();self.undo.resetClean();self.history_clean_changed(False);self.update_title()
+        except Exception as e:self.error(e)
     def design_folder(self):
         return existing_folder(self.settings.value('last_design_folder',''),QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation))
     def refresh_recent(self):
@@ -596,6 +774,7 @@ class MainWindow(QMainWindow):
         if path:self.open_file(path)
     def open_file(self,path):
         if self.jobs:self.error("Finish the artwork request before changing documents.");return
+        if Path(path).suffix.lower()=='.envlpt':return self.load_template(path)
         if not self.confirm_discard():return
         try:
             d=Document.load(path); renderer=Renderer(d)

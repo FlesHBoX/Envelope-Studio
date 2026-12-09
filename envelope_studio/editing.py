@@ -14,7 +14,8 @@ def snapshot(doc):
                     dict(doc.assets), copy.deepcopy(doc.metadata))
 
 def clipboard_encode(doc, item):
-    result = {'version': 1, 'item': asdict(item)}
+    row=asdict(item); row.pop('group',None)
+    result = {'version': 1, 'item': row}
     if item.kind == 'art':
         result['data'] = base64.b64encode(doc.assets[item.asset]).decode('ascii')
         result['meta'] = doc.metadata.get(item.asset, {})
@@ -38,6 +39,7 @@ def clipboard_decode(data, doc):
         item.asset = doc.add_asset(raw, suffix, payload.get('meta', {}))
     item.id = uuid.uuid4().hex
     item.locked = False
+    item.group = ''
     return item
 
 def rotate(x,y,degrees):
@@ -88,3 +90,26 @@ def paste_position(item,items,width,height,step=7.2):
         x,y=item.x+n*step,item.y+n*step
         if free(x,y):return x,y
     return item.x,item.y
+
+MULTI_MIME = 'application/x-envelopestudio-selection+json'
+
+def selection_encode(doc,items):
+    rows=[]
+    for item in items:
+        row=json.loads(clipboard_encode(doc,item));row['group']=item.group;rows.append(row)
+    return json.dumps({'version':1,'objects':rows}).encode('utf-8')
+
+def selection_decode(data,doc):
+    import uuid
+    from .model import MAX_TOTAL
+    if len(data)>MAX_TOTAL*2:raise ValueError('Clipboard selection is too large.')
+    payload=json.loads(data)
+    if payload.get('version')!=1 or not 0<len(payload.get('objects',[]))<=1000:raise ValueError('Invalid clipboard selection.')
+    groups={};result=[]
+    for row in payload['objects']:
+        i=clipboard_decode(json.dumps(row).encode('utf-8'),doc)
+        key=row.get('group','')
+        if not isinstance(key,str) or len(key)>128:raise ValueError('Invalid clipboard group.')
+        if key:i.group=groups.setdefault(key,uuid.uuid4().hex)
+        result.append(i)
+    return result

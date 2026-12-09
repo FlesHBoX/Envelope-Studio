@@ -21,6 +21,7 @@ Thumbs.db
 
 # Private designs, exports, and local user data
 *.envlp
+*.envlpt
 !examples/Snake Sample.envlp
 *.pdf
 *.tmp

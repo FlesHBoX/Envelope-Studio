@@ -88,3 +88,20 @@ class QtTests(unittest.TestCase):
             event=QCloseEvent(); w.closeEvent(event)
             self.assertFalse(event.isAccepted()); save.assert_not_called()
         self.assertEqual(w.settings.value('window/geometry'),previous)
+
+    def test_composition_undo_and_template(self):
+        from pathlib import Path
+        w=self.w;ids=[i.id for i in w.doc.items];w.select_ids(ids);self.assertEqual(set(w.selected_ids()),set(ids));w.group_selection();self.assertTrue(w.doc.items[0].group)
+        w.select_ids([ids[0]]);self.assertEqual(set(w.selected_ids()),set(ids));w.nudge(7.2,0);w.undo.undo();self.assertAlmostEqual(w.doc.items[0].x,22);w.undo.undo();self.assertFalse(w.doc.items[0].group)
+        w.undo.redo();w.copy_object();w.paste_object();self.assertEqual(len(w.doc.items),4);self.assertEqual(len(w.selected_ids()),2);self.assertNotEqual(w.doc.items[0].group,w.doc.items[2].group)
+        path=Path(self.tmp.name)/'test.envlpt';w.doc.save(path);w.undo.setClean();w.load_template(path);self.assertIsNone(w.path);self.assertTrue(w.dirty);self.assertEqual(len(w.doc.items),4)
+    def test_canvas_multiselect_and_drag(self):
+        from PySide6.QtCore import QPointF, QPoint
+        from PySide6.QtTest import QTest
+        w=self.w;view=w.canvas;vp=view.viewport();w.snap_enabled=False
+        a,b=w.doc.items;pa=view.mapFromScene(QPointF(a.x+20,a.y+20));pb=view.mapFromScene(QPointF(b.x+20,b.y+20));old=(a.x,b.x)
+        QTest.mouseClick(vp,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier,pa)
+        QTest.mouseClick(vp,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.ShiftModifier,pb)
+        self.assertEqual(len(w.selected_ids()),2)
+        QTest.mousePress(vp,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier,pa);QTest.mouseMove(vp,pa+QPoint(15,0));QTest.mouseRelease(vp,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier,pa+QPoint(15,0))
+        self.assertGreater(a.x,old[0]);self.assertAlmostEqual(a.x-old[0],b.x-old[1]);w.undo.undo();self.assertAlmostEqual(w.doc.items[0].x,old[0])

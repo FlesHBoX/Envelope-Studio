@@ -30,6 +30,7 @@ class Item:
     font: str = 'Courier New'
     font_size: float = 10
     asset: str = ''
+    group: str = ''
 
 @dataclass
 class Document:
@@ -58,8 +59,12 @@ class Document:
     def save(self, filename):
         path = Path(filename)
         active = {i.asset for i in self.items if i.kind == 'art'}
-        manifest = dict(format_version=1, width=self.width, height=self.height,
-                        items=[asdict(i) for i in self.items],
+        grouped = any(i.group for i in self.items)
+        rows = [asdict(i) for i in self.items]
+        if not grouped:
+            for row in rows: row.pop('group', None)
+        manifest = dict(format_version=2 if grouped else 1, width=self.width, height=self.height,
+                        items=rows,
                         metadata={k:v for k,v in self.metadata.items() if k in active})
         fd, tmp = tempfile.mkstemp(dir=path.parent, suffix='.tmp'); os.close(fd)
         try:
@@ -76,13 +81,14 @@ class Document:
             if sum(i.file_size for i in z.infolist()) > MAX_TOTAL:
                 raise ValueError('Document is too large.')
             m = json.loads(z.read('document.json'))
-            if m.get('format_version') != 1: raise ValueError('Unsupported document version.')
+            if m.get('format_version') not in (1,2): raise ValueError('Unsupported document version.')
             d = cls(float(m['width']), float(m['height']))
             if not all(math.isfinite(n) and 36 <= n <= 1440 for n in (d.width,d.height)):
                 raise ValueError('Invalid page dimensions.')
             if len(m['items']) > 1000: raise ValueError('Too many objects.')
             for row in m['items']:
                 i = Item(**row)
+                if not isinstance(i.group,str) or len(i.group)>128: raise ValueError('Invalid group.')
                 if i.kind not in ('text','art') or not all(isinstance(n,(float,int)) and math.isfinite(n) and abs(n)<=100000 for n in (i.x,i.y,i.w,i.h,i.rotation,i.font_size)) or min(i.w,i.h,i.font_size)<=0:
                     raise ValueError('Invalid object.')
                 if i.kind == 'art':
