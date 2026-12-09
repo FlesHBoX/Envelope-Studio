@@ -6,6 +6,7 @@ if not exist dist\EnvelopeStudio\EnvelopeStudio.exe (
     exit /b 1
 )
 set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
+if not exist "%ISCC%" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
 if not exist "%ISCC%" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
 if not exist "%ISCC%" (
     where ISCC.exe >nul 2>nul
@@ -22,5 +23,5 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
-echo Built dist\EnvelopeStudio-0.7.1-Setup.exe
+echo Built dist\EnvelopeStudio-0.7.2-Setup.exe
 pause

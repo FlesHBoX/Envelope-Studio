@@ -2,14 +2,26 @@
 import copy, re
 from PySide6.QtCore import Qt,QTimer,QRectF
 from PySide6.QtGui import QColor,QPixmap,QPainter
-from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,QComboBox,QSpinBox,QDoubleSpinBox,QPushButton,QDialogButtonBox,QColorDialog,QCheckBox,QScrollArea,QWidget)
+from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,QComboBox,QSpinBox,QDoubleSpinBox,QPushButton,QDialogButtonBox,QColorDialog,QCheckBox,QScrollArea,QWidget,QSlider)
 from .art_effects import DEFAULTS,discover_colors,normalized
 from .render import Renderer
 
+def linked_slider(spin, scale=1):
+    """Keep exact numeric entry and a matching horizontal slider in sync."""
+    slider=QSlider(Qt.Orientation.Horizontal)
+    slider.setRange(round(spin.minimum()*scale),round(spin.maximum()*scale))
+    slider.setSingleStep(max(1,round(spin.singleStep()*scale)))
+    slider.setPageStep(max(1,(slider.maximum()-slider.minimum())//10))
+    slider.setValue(round(spin.value()*scale))
+    spin.valueChanged.connect(lambda value:slider.setValue(round(value*scale)))
+    if scale==1:slider.valueChanged.connect(spin.setValue)
+    else:slider.valueChanged.connect(lambda value:spin.setValue(value/scale))
+    return slider
+
 class EffectsDialog(QDialog):
     def __init__(self,doc,item,parent=None):
-        super().__init__(parent);self.setWindowTitle('Artwork appearance — '+item.name);self.resize(520,650)
-        self.doc=doc;self.item=copy.deepcopy(item);self.result_settings=None;self.controls={};self.overrides={};self.swatches={};self.replacements=dict(item.appearance.get('colors',{}));self.svg=item.asset.endswith('.svg')
+        super().__init__(parent);self.setWindowTitle('Artwork appearance — '+item.name);self.resize(620,690)
+        self.doc=doc;self.item=copy.deepcopy(item);self.result_settings=None;self.controls={};self.sliders={};self.overrides={};self.swatches={};self.replacements=dict(item.appearance.get('colors',{}));self.svg=item.asset.endswith('.svg')
         outer=QVBoxLayout(self);self.preview=QLabel();self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter);self.preview.setMinimumHeight(190);outer.addWidget(self.preview)
         self.error=QLabel();self.error.setWordWrap(True);outer.addWidget(self.error)
         scroll=QScrollArea();scroll.setWidgetResizable(True);outer.addWidget(scroll,1);panel=QWidget();scroll.setWidget(panel);form=QFormLayout(panel)
@@ -17,7 +29,7 @@ class EffectsDialog(QDialog):
         for name,key in [('Original / custom colors','original'),('Grayscale','gray'),('Black and white (threshold)','threshold')]:self.mode.addItem(name,key)
         form.addRow('Rendering',self.mode);self.mode.currentIndexChanged.connect(self.schedule)
         for key,label,lo,hi in [('brightness','Brightness (%)',0,200),('contrast','Contrast (%)',0,200),('threshold','B&W threshold',0,255),('opacity','Object opacity (%)',0,100)]:
-            spin=QSpinBox();spin.setRange(lo,hi);form.addRow(label,spin);self.controls[key]=spin;spin.valueChanged.connect(self.schedule)
+            spin=QSpinBox();spin.setRange(lo,hi);slider=linked_slider(spin);row=QHBoxLayout();row.addWidget(slider,1);row.addWidget(spin);form.addRow(label,row);self.controls[key]=spin;self.sliders[key]=slider;spin.valueChanged.connect(self.schedule)
         if self.svg:
             form.addRow(QLabel('Replace explicit SVG colors (original → new)'))
             for token in discover_colors(doc.assets[item.asset]):
@@ -29,7 +41,7 @@ class EffectsDialog(QDialog):
             for key in ('fill','stroke'):
                 row=QHBoxLayout();combo=QComboBox();combo.addItems(['Original','None','Custom']);row.addWidget(combo);b=QPushButton('#000000');row.addWidget(b);self.overrides[key]=(combo,b);form.addRow(key.title(),row);combo.currentIndexChanged.connect(self.schedule);b.clicked.connect(lambda _=False,k=key:self.choose_override(k))
             for key,label,maxv in [('stroke_width','Stroke width (SVG units)',100),('fill_opacity','Fill opacity (%)',100),('stroke_opacity','Stroke opacity (%)',100)]:
-                row=QHBoxLayout();check=QCheckBox('Override');spin=QDoubleSpinBox();spin.setRange(0,maxv);spin.setDecimals(2);row.addWidget(check);row.addWidget(spin);self.overrides[key]=(check,spin);form.addRow(label,row);check.toggled.connect(self.schedule);spin.valueChanged.connect(self.schedule)
+                row=QHBoxLayout();check=QCheckBox('Override');spin=QDoubleSpinBox();spin.setRange(0,maxv);spin.setDecimals(2);spin.setSingleStep(.1 if key=='stroke_width' else 1);slider=linked_slider(spin,100);row.addWidget(check);row.addWidget(slider,1);row.addWidget(spin);self.sliders[key]=slider;self.overrides[key]=(check,spin);form.addRow(label,row);check.toggled.connect(self.schedule);check.toggled.connect(slider.setEnabled);check.toggled.connect(spin.setEnabled);slider.setEnabled(False);spin.setEnabled(False);spin.valueChanged.connect(self.schedule)
             outline=QPushButton('Outline only (experimental)');outline.clicked.connect(self.outline);form.addRow(outline)
         self.buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel|QDialogButtonBox.StandardButton.Reset);outer.addWidget(self.buttons)
         self.buttons.accepted.connect(self.commit);self.buttons.rejected.connect(self.reject);self.buttons.button(QDialogButtonBox.StandardButton.Reset).clicked.connect(lambda:self.set_values({}))

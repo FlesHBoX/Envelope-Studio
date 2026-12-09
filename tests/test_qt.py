@@ -186,3 +186,43 @@ class QtTests(unittest.TestCase):
             dialog.return_value.exec.return_value=QDialog.DialogCode.Rejected
             self.assertEqual(print_saved_file(path,self.w.settings),0)
             output.assert_not_called()
+
+    def test_linked_effect_sliders_072(self):
+        from envelope_studio.effects_dialog import EffectsDialog
+        from envelope_studio.model import Item
+        w=self.w;key=w.doc.add_asset(b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>','svg')
+        d=EffectsDialog(w.doc,Item(kind='art',asset=key),w)
+        try:
+            d.sliders['contrast'].setValue(145);self.assertEqual(d.controls['contrast'].value(),145)
+            d.controls['threshold'].setValue(99);self.assertEqual(d.sliders['threshold'].value(),99)
+            check,spin=d.overrides['stroke_width'];self.assertFalse(spin.isEnabled());check.setChecked(True)
+            self.assertTrue(d.sliders['stroke_width'].isEnabled());spin.setValue(2.35);self.assertEqual(d.sliders['stroke_width'].value(),235)
+            d.sliders['stroke_width'].setValue(175);self.assertAlmostEqual(spin.value(),1.75)
+            d.set_values({});self.assertFalse(check.isChecked());self.assertEqual(d.sliders['contrast'].value(),100)
+        finally:d.close()
+
+    def test_tag_completer_072(self):
+        from PySide6.QtWidgets import QLineEdit
+        from envelope_studio.tag_completer import attach_completion
+        edit=QLineEdit('cute, out');completer=attach_completion(edit,['dog','outline'],tags=True)
+        self.assertEqual(completer.splitPath(edit.text()),['out']);completer.setCompletionPrefix('out')
+        self.assertEqual(completer.completionCount(),1)
+        self.assertEqual(completer.pathFromIndex(completer.currentIndex()),'cute, outline')
+
+    def test_batch_command_dispatch_072(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from envelope_studio.print_command import print_saved_files
+        from envelope_studio.workflow import BatchDialog
+        from PySide6.QtWidgets import QDialog
+        paths=[str(Path(self.tmp.name)/name) for name in ('print one.envlp','print two.envlp')]
+        for path in paths:self.w.doc.save(path)
+        d=BatchDialog(self.tmp.name,initial_paths=paths)
+        try:self.assertEqual([d.list.item(i).text() for i in range(d.list.count())],paths)
+        finally:d.close()
+        with patch('envelope_studio.print_command.print_saved_file',return_value=0) as single:
+            self.assertEqual(print_saved_files(paths[:1],self.w.settings),0);single.assert_called_once_with(paths[0],self.w.settings)
+        with patch('envelope_studio.workflow.BatchDialog') as dialog:
+            dialog.return_value.exec.return_value=QDialog.DialogCode.Rejected
+            self.assertEqual(print_saved_files(paths,self.w.settings),0)
+            self.assertEqual(dialog.call_args.kwargs['initial_paths'],paths)

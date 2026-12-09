@@ -15,6 +15,8 @@ from .editing import MULTI_MIME, selection_encode, selection_decode
 from .appearance import apply_theme
 from .recent import recent_add, recent_read, existing_folder
 from .library_tools import LibraryIndex,tags_from_text
+from .completion import unique_names,canonical_name
+from .tag_completer import attach_completion
 from .effects_dialog import EffectsDialog
 from .workflow import TemplateDialog,BatchDialog
 from .render import batch_output,batch_pdf
@@ -577,8 +579,13 @@ class MainWindow(QMainWindow):
         row=self.local_list.currentItem()
         if not row:return
         path,_=row.data(Qt.ItemDataRole.UserRole);info=self.library_index.get(path);dialog=QDialog(self);dialog.setWindowTitle('Organize artwork');form=QFormLayout(dialog);category=QLineEdit(info.get('category',''));tags=QLineEdit(', '.join(info.get('tags',[])));form.addRow('Category',category);form.addRow('Tags (comma separated)',tags);buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel);form.addRow(buttons);buttons.accepted.connect(dialog.accept);buttons.rejected.connect(dialog.reject)
+        entries=[self.library_index.get(p) for p,_ in self.library.entries()]
+        known_categories=unique_names(e.get('category','') for e in entries)
+        known_tags=unique_names(t for e in entries for t in e.get('tags',[]))
+        attach_completion(category,known_categories);attach_completion(tags,known_tags,tags=True)
+        tags.setPlaceholderText('Type a tag, choose a suggestion, then comma for another')
         if dialog.exec()==QDialog.DialogCode.Accepted:
-            try:self.library_index.update(path,category=category.text().strip(),tags=tags_from_text(tags.text()));self.refresh_library()
+            try:self.library_index.update(path,category=canonical_name(category.text(),known_categories),tags=unique_names(canonical_name(t,known_tags) for t in tags_from_text(tags.text())));self.refresh_library()
             except Exception as e:self.error(e)
     def add_asset(self,path,meta):
         path=Path(path); data=path.read_bytes(); staged=snapshot(self.doc); key=staged.add_asset(data,path.suffix,meta); aw,ah=Renderer(staged).dimensions(key)

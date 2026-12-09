@@ -64,10 +64,10 @@ class TemplateDialog(QDialog):
             except OSError as e:QMessageBox.warning(self,'Templates',str(e))
 
 class BatchDialog(QDialog):
-    def __init__(self,folder,parent=None):
+    def __init__(self,folder,parent=None,initial_paths=()):
         super().__init__(parent);self.folder=folder;self.mode=None;self.paths=[];self.setWindowTitle('Batch envelopes');self.resize(540,390)
         layout=QVBoxLayout(self);layout.addWidget(QLabel('Choose saved envelopes of the same size. One envelope per row, in print order. Add a file twice for two copies.'))
-        self.list=QListWidget();layout.addWidget(self.list);row=QHBoxLayout();layout.addLayout(row)
+        self.list=QListWidget();self.list.addItems([str(p) for p in initial_paths]);layout.addWidget(self.list);row=QHBoxLayout();layout.addLayout(row)
         for text,fn in [('Add files…',self.add),('Remove',self.remove),('Up',lambda:self.move(-1)),('Down',lambda:self.move(1))]:
             b=QPushButton(text);b.clicked.connect(fn);row.addWidget(b)
         row=QHBoxLayout();layout.addLayout(row)

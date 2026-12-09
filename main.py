@@ -10,12 +10,15 @@ if __name__ == '__main__':
     root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
     app.setWindowIcon(QIcon(str(root / 'resources' / 'app.ico')))
     if len(sys.argv) > 1 and sys.argv[1] == "--print":
-        from envelope_studio.print_command import print_saved_file
+        from envelope_studio.print_command import print_saved_files
+        from envelope_studio.appearance import apply_theme
+        from PySide6.QtCore import QSettings
+        apply_theme(QSettings().value('appearance','system'))
         from PySide6.QtWidgets import QMessageBox
-        if len(sys.argv) != 3:
-            QMessageBox.warning(None, "Envelope Studio", "Usage: --print <envelope.envlp>")
+        if len(sys.argv) < 3:
+            QMessageBox.warning(None, "Envelope Studio", "Usage: --print <envelope.envlp> [more.envlp ...]")
             sys.exit(2)
-        sys.exit(print_saved_file(sys.argv[2]))
+        sys.exit(print_saved_files(sys.argv[2:]))
     from envelope_studio.window import MainWindow
     window = MainWindow()
     window.show()

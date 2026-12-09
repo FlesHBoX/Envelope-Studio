@@ -2,12 +2,12 @@
 [Setup]
 AppId=EnvelopeStudio
 AppName=Envelope Studio
-AppVersion=0.7.1
+AppVersion=0.7.2
 DefaultDirName={localappdata}\Programs\Envelope Studio
 DefaultGroupName=Envelope Studio
 PrivilegesRequired=lowest
 OutputDir=dist
-OutputBaseFilename=EnvelopeStudio-0.7.1-Setup
+OutputBaseFilename=EnvelopeStudio-0.7.2-Setup
 SetupIconFile=resources\app.ico
 UninstallDisplayIcon={app}\EnvelopeStudio.exe
 Compression=lzma2
@@ -25,6 +25,7 @@ Name: "associate"; Description: "Register .envlp and .envlpt in Open with"; Flag
 
 [Icons]
 Name: "{group}\Envelope Studio"; Filename: "{app}\EnvelopeStudio.exe"
+Name: "{usersendto}\Envelope Studio - Print"; Filename: "{app}\EnvelopeStudio.exe"; Parameters: "--print"; Tasks: associate
 Name: "{userdesktop}\Envelope Studio"; Filename: "{app}\EnvelopeStudio.exe"; Tasks: desktopicon
 
 [Registry]

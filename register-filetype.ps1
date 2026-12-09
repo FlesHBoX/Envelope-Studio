@@ -30,3 +30,12 @@ New-Item -Path $key -Force | Out-Null
 New-ItemProperty -Path $key -Name $templateProg -Value '' -PropertyType String -Force | Out-Null
 if (-not (Get-Item "$classes\.envlpt").GetValue('')) { Set-Item "$classes\.envlpt" -Value $templateProg }
 Write-Host 'Registered for this user. If necessary, right-click a .envlp file > Open with > Choose another app > Always.'
+
+# Send To passes selected paths to one invocation rather than launching the print verb per file.
+$sendTo = [Environment]::GetFolderPath('SendTo')
+$shell = New-Object -ComObject WScript.Shell
+$link = $shell.CreateShortcut((Join-Path $sendTo 'Envelope Studio - Print.lnk'))
+$link.TargetPath = $Exe
+$link.Arguments = '--print'
+$link.WorkingDirectory = Split-Path $Exe
+$link.Save()

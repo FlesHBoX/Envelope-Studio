@@ -1,4 +1,4 @@
-# Envelope Studio — 0.7.1 (development prototype)
+# Envelope Studio — 0.7.2 (development prototype)
 
 A local, native PySide6 envelope editor for Windows. Designed around physical page coordinates rather than browser print scaling. This is a source-code prototype. The user confirmed v0.1 native vector printing, scale, orientation, document saving and Iconify artwork import on Windows; The user also confirmed v0.2 driver margin detection and successful printing of a custom envelope. The user confirmed all 18 v0.3 acceptance checks on Windows, including SVG Repo, GUI editing, dark mode, native printing and PDF dimensions. The user subsequently confirmed all 14 v0.4 acceptance checks on Windows. The user subsequently confirmed all four v0.4.1 window-persistence checks. The user subsequently confirmed all 31 v0.5 composition acceptance checks on Windows. The user also confirmed all ten v0.5.1 pagination acceptance checks. The v0.7 source combines the planned v0.6 appearance and v0.7 workflow releases; new Qt and Windows behavior remains untested in the authoring environment.
 
@@ -43,7 +43,7 @@ Use `File > Open` to open `examples/Snake Sample.envlp`. The sample and the defa
 powershell -ExecutionPolicy Bypass -File .\register-filetype.ps1
 ```
 
-The script registers a ProgID and Open With entry. If Windows requires you to choose the default, right-click a `.envlp` file, select Open with, choose EnvelopeStudio.exe, and select Always. No admin access should be needed. If you move the build, re-register the new path using `-Exe`. No full installer or custom application icon is included yet. The EXE and file association have not been built/tested here.
+The script registers a ProgID and Open With entry. If Windows requires you to choose the default, right-click a `.envlp` file, select Open with, choose EnvelopeStudio.exe, and select Always. No admin access should be needed. If you move the build, re-register the new path using `-Exe`. The installer and application icons are included; see the current build instructions below. The EXE and file association have not been built/tested here.
 
 ## Source structure
 
@@ -167,3 +167,21 @@ Automated tests: 39 core tests pass, including the prior 33; 12 Qt integration t
 - Settings → Envelope size: 21 standard landscape presets, plus Custom. Metric presets are stored at their exact converted dimensions; displayed inches are rounded to three decimals. Changing size preserves object coordinates and dimensions; inspect the layout, and check printer media support before printing. No change to the document schema or print renderer.
 - Sources for media dimensions: Microsoft Win32 Paper Sizes (https://learn.microsoft.com/en-us/windows/win32/intl/paper-sizes); North American announcement and catalog dimensions (https://envelopelogic.com/envelope-sizes).
 - Tests: 42 non-Qt tests passed in the authoring environment; Qt tests and actual Windows shell registration/installer remain unverified there. Run `python -m unittest discover -s tests -v` from the project directory.
+
+
+## v0.7.2 — appearance controls, tag completion and Explorer batch printing
+
+- Artwork appearance: horizontal sliders and numeric inputs are synchronized for brightness, contrast, threshold, object opacity, fill/stroke opacity and stroke width. Optional overrides enable both controls only while checked. Preview continues to use the existing debounce; Apply and Cancel semantics are unchanged.
+- Organize artwork: case-insensitive popup autocomplete from existing local categories and tags. The comma-separated tag field completes the final tag after the last comma without replacing the earlier entries. Type a comma to start another tag. New categories/tags are still permitted; existing capitalization is reused and duplicate case variants are collapsed when saving.
+- The single-file Explorer Print verb remains registered with MultiSelectModel=Single. A static verb does not reliably pass a full selection in one invocation. Instead, the installer association task and registration script create a **Send to > Envelope Studio - Print** shortcut. Select one or more saved `.envlp` files (not templates or folders); a single file goes directly to the native print dialog, multiple files open the existing batch dialog prepopulated with the paths. Review/reorder the list, then Print or Export batch PDF. No editor opens. This approach avoids multiple independent print jobs; Windows command-line length limits still apply. This is a separate menu entry, not a replacement for the ordinary Print verb.
+- Test from source, without installing anything: `.venv\Scripts\python.exe main.py --print "C:\path\one.envlp" "C:\path\two.envlp"` (or provide just one filename). Cancel before printing if testing dialog routing only.
+- No new Python dependencies, document format changes or print renderer changes.
+
+### Build the Windows installer
+
+1. Install **Inno Setup 6** from https://jrsoftware.org/inno-setup/downloads (or `winget install --id JRSoftware.InnoSetup -e -s winget -i`). The compiler is `ISCC.exe`. If installed in a custom folder, add its folder to PATH before running the build script.
+2. From the source directory, run `build.bat`. It installs PyInstaller in the existing venv, then builds `dist\EnvelopeStudio\EnvelopeStudio.exe` and its required companion files. Test that executable before continuing.
+3. Run `build-installer.bat`. It looks for Inno Setup 6 in standard system/per-user locations or PATH, then compiles `installer.iss` into `dist\EnvelopeStudio-0.7.2-Setup.exe`. Alternatively open `installer.iss` in Inno Setup and Compile.
+4. Run the installer, select the file association task, and choose Envelope Studio as the default app for `.envlp` and `.envlpt` if Windows asks. Check ordinary single-file Print and the multi-file Send to shortcut (Windows 11 may put these under Show more options). Your designs and local AppData library are not bundled into the installer. Keep the onedir build together. The installer is unsigned; Windows reputation warnings may appear. No code signing is included.
+
+Qt/Windows integration and installer compilation remain untested in the authoring environment. Run `.venv\Scripts\python.exe -m unittest discover -s tests -v` locally.
