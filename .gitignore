@@ -30,3 +30,8 @@ Thumbs.db
 *.tmp
 artwork-cache/
 local-artwork/
+
+# Generated distribution analysis reports
+distribution-inventory.csv
+embedded-modules.txt
+xref-EnvelopeStudio.html
