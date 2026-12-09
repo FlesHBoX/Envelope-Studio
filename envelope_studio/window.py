@@ -6,7 +6,7 @@ from PySide6.QtGui import QAction, QColor, QPen, QBrush, QTransform, QPainter, Q
 from PySide6.QtWidgets import (QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QGraphicsView,QGraphicsScene,QGraphicsItem,QGraphicsRectItem,QFileDialog,QMessageBox,QInputDialog,QDialog,QDialogButtonBox,QDoubleSpinBox,QSpinBox,QComboBox,QCheckBox,QLineEdit,QPlainTextEdit,QLabel,QPushButton,QListWidget,QListWidgetItem,QSplitter,QTabWidget,QAbstractItemView,QApplication,QFontComboBox,QListView,QSlider)
 from PySide6.QtPrintSupport import QPrinter,QPrinterInfo,QPrintDialog
 from .model import Document, Item, PT, MAX_ASSET
-from .artwork import Library, IconifyProvider, SVGRepoProvider, PreviewCache, validate_svg
+from .artwork import Library, IconifyProvider, SVGRepoProvider, PreviewCache, validate_svg, SearchSession
 from .render import Renderer, Profile, configure_printer, output, export_pdf, verify_page
 from .editing import snapshot, clipboard_encode, clipboard_decode, MIME, resized, rotation_delta, local_to_world, paste_position, resize_cursor_index
 from .history import EditCommand
@@ -218,6 +218,7 @@ class MainWindow(QMainWindow):
         self.template_dir=root/'templates'; self.template_dir.mkdir(parents=True,exist_ok=True); self.library=Library(root/'artwork'); self.providers={p.name:p for p in (SVGRepoProvider(),IconifyProvider())}; self.jobs=set(); self.guide_items=[]; self.cache=PreviewCache()
         self.thumb_cache=PreviewCache(32*1024*1024); self.thumb_queue=[]; self.thumb_job=None; self.thumb_key=None; self.thumb_failures=set(); self.thumb_timer=QTimer(self); self.thumb_timer.setSingleShot(True); self.thumb_timer.timeout.connect(self.next_thumbnail)
         self.thumb_pool=QThreadPool(self); self.thumb_pool.setMaxThreadCount(1)
+        self.search_session=None; self.page_error=False; self.appending_results=False; self.page_timer=QTimer(self); self.page_timer.setSingleShot(True); self.page_timer.timeout.connect(self.maybe_load_more)
         self.undo=QUndoStack(self); self.undo.setUndoLimit(100); self.baseline=snapshot(self.doc); self.baseline_selection=None
         self.undo.cleanChanged.connect(self.history_clean_changed)
         self.snap_enabled=self.settings.value('snap/enabled',False,type=bool);self.snap_objects=self.settings.value('snap/objects',True,type=bool);self.snap_page=self.settings.value('snap/page',True,type=bool);self.snap_margins=self.settings.value('snap/margins',True,type=bool);self.grid_visible=self.settings.value('snap/grid_visible',False,type=bool);self.snap_grid=self.settings.value('snap/grid',False,type=bool);self.grid_step=self.read_grid_step();self.profile=self.read_profile(); self.scene=QGraphicsScene(self); self.canvas=Canvas(self.scene,self)
@@ -243,6 +244,10 @@ class MainWindow(QMainWindow):
         o.addWidget(self.style); self.source.currentTextChanged.connect(lambda name:self.style.setEnabled(name=='SVG Repo'))
         self.search_btn=self.button('Search',self.search_online,o); self.button('Browse SVG Repo in browser',self.browse_repo,o); self.query.returnPressed.connect(self.search_online)
         self.results=QListWidget(); self.configure_grid(self.results); o.addWidget(self.results); self.results.currentItemChanged.connect(self.show_license)
+        self.results.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.results.verticalScrollBar().valueChanged.connect(self.result_scrolled)
+        paging=QHBoxLayout(); o.addLayout(paging); self.result_count=QLabel('Search for artwork'); paging.addWidget(self.result_count,1); self.more_btn=self.button('Load more',self.load_more,paging); self.more_btn.setEnabled(False)
+        self.query.textChanged.connect(self.update_paging); self.source.currentTextChanged.connect(self.update_paging); self.style.currentIndexChanged.connect(self.update_paging)
         self.license=QLabel('Select a result to preview. Licenses vary.'); self.license.setWordWrap(True); self.license.setOpenExternalLinks(True); o.addWidget(self.license)
         self.preview=QLabel('Preview'); self.preview.setTextFormat(Qt.TextFormat.PlainText); self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter); self.preview.setFixedHeight(130); o.addWidget(self.preview)
         self.preview_btn=self.button('Retry preview',self.retry_thumbnail,o); self.download_btn=self.button('Download & add',lambda:self.fetch_online(True),o); self.results.itemDoubleClicked.connect(lambda _:self.fetch_online(True))
@@ -287,7 +292,7 @@ class MainWindow(QMainWindow):
         self.action(compose,'Distribute horizontally (equal gaps)',lambda:self.distribute_selection(0));self.action(compose,'Distribute vertically (equal gaps)',lambda:self.distribute_selection(1));self.action(compose,'Grid and snapping…',self.edit_snapping)
         modes=file.addMenu('Print with rendering mode');
         for label,dpi in [('Vector',0),('Raster — 300 DPI',300),('Raster — 600 DPI',600)]:self.action(modes,label,lambda dpi=dpi:self.print_document(False,dpi))
-        help_menu=self.menuBar().addMenu('&Help'); self.action(help_menu,'About',lambda:QMessageBox.about(self,'About Envelope Studio','Envelope Studio 0.5.0<br>Icons from <a href="https://www.svgrepo.com">SVG Repo</a>.<br>Individual artwork licenses apply.'))
+        help_menu=self.menuBar().addMenu('&Help'); self.action(help_menu,'About',lambda:QMessageBox.about(self,'About Envelope Studio','Envelope Studio 0.5.1<br>Icons from <a href="https://www.svgrepo.com">SVG Repo</a>.<br>Individual artwork licenses apply.'))
         settings=self.menuBar().addMenu('&Settings'); self.action(settings,'Printer profile…',self.edit_profile); self.action(settings,'Envelope size…',self.edit_size)
         appearance=settings.addMenu('Appearance'); self.appearance_group=QActionGroup(self); self.appearance_group.setExclusive(True)
         for label,mode in [('Follow system','system'),('Light','light'),('Dark','dark')]:
@@ -412,10 +417,12 @@ class MainWindow(QMainWindow):
         widget.setViewMode(QListView.ViewMode.IconMode); widget.setMovement(QListView.Movement.Static); widget.setResizeMode(QListView.ResizeMode.Adjust); widget.setWrapping(True); widget.setWordWrap(True); widget.setUniformItemSizes(False); widget.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
     def resize_thumbnails(self,size):
         self.settings.setValue('thumbnail_size',size)
+        previous=self.appending_results; self.appending_results=True
         for widget in (self.local_list,self.results):
             widget.setIconSize(QSize(size,size)); widget.setGridSize(QSize(size+24,size+48))
             for n in range(widget.count()):self.size_tile(widget,widget.item(n))
             widget.doItemsLayout(); widget.viewport().update()
+        self.appending_results=previous
     @staticmethod
     def size_tile(widget,row):
         size=widget.iconSize().width(); row.setSizeHint(QSize(size+16,size+40))
@@ -562,13 +569,14 @@ class MainWindow(QMainWindow):
     def start_job(self,fn,success,failure=None):
         for b in (self.search_btn,self.preview_btn,self.download_btn,self.source,self.style):b.setEnabled(False)
         job=Job(fn); self.jobs.add(job); self.job_callback=success; self.job_failure=failure
+        self.update_paging()
         job.signals.success.connect(self.job_ok,Qt.ConnectionType.QueuedConnection)
         job.signals.failure.connect(self.job_fail,Qt.ConnectionType.QueuedConnection)
         QThreadPool.globalInstance().start(job)
     def finish_job(self):
         self.jobs.clear()
         for b in (self.search_btn,self.preview_btn,self.download_btn,self.source):b.setEnabled(True)
-        self.style.setEnabled(self.source.currentText()=='SVG Repo'); self.update_download_button()
+        self.style.setEnabled(self.source.currentText()=='SVG Repo'); self.update_download_button(); self.update_paging()
     def resume_preview(self):
         self.thumb_timer.start(100)
     @Slot(object)
@@ -589,28 +597,68 @@ class MainWindow(QMainWindow):
         url='https://www.svgrepo.com/vectors/'
         if q:url+=quote(q,safe='')+'/'+(style+'/' if style!='all' else '')
         QDesktopServices.openUrl(QUrl(url))
+    def search_matches_controls(self):
+        session=self.search_session
+        return bool(session and session.query==self.query.text().strip() and session.provider==self.source.currentText() and session.style==(self.style.currentData() if session.provider=='SVG Repo' else 'all'))
+    def update_paging(self,*_):
+        session=self.search_session
+        self.more_btn.setEnabled(bool(session and session.has_more and session.page>0 and not self.jobs and self.search_matches_controls()))
+        self.more_btn.setText('Retry page' if self.page_error else 'Load more')
+    def result_scrolled(self,value):
+        if not self.appending_results and value>0 and not self.jobs:
+            self.page_timer.start(150)
+    def maybe_load_more(self):
+        bar=self.results.verticalScrollBar()
+        if self.page_error or self.appending_results or self.tabs.currentIndex()!=1:return
+        if bar.maximum()>0 and bar.value()>0 and bar.maximum()-bar.value()<=max(1,self.results.viewport().height()):
+            self.load_more()
     def search_online(self):
         q=self.query.text().strip()
         if not q or self.jobs:return
-        self.thumb_queue.clear(); self.thumb_timer.stop(); self.thumb_failures.clear()
+        self.page_timer.stop(); self.thumb_queue.clear(); self.thumb_timer.stop(); self.thumb_failures.clear()
         provider=self.providers[self.source.currentText()]; style=self.style.currentData() if provider.name=='SVG Repo' else 'all'
-        self.statusBar().showMessage(f'Searching {provider.name}…')
-        def found(results):
-            self.results.clear(); self.preview.clear(); self.thumb_queue.clear()
-            for result in results:
-                row=QListWidgetItem(result['name']); row.setToolTip(result['name']+' — '+result['collection']); row.setData(Qt.ItemDataRole.UserRole,result)
-                key=self.result_key(result); cached=self.cache.get(key) or self.thumb_cache.get(key)
-                if cached:
-                    try:row.setIcon(QIcon(self.preview_pixmap(cached[0])))
-                    except ValueError:pass
-                elif key!=self.thumb_key:self.thumb_queue.append(result)
-                self.add_tile(self.results,row)
-            self.results.doItemsLayout(); self.results.viewport().update()
-            if results:self.results.setCurrentRow(0)
-            else:self.preview.setText('No results')
-            self.statusBar().showMessage(f'{len(results)} results (first page) — thumbnails load progressively')
-            self.thumb_timer.start(50)
-        self.start_job(lambda:provider.search(q,style),found)
+        self.search_session=SearchSession(provider.name,q,style); self.page_error=False
+        self.appending_results=True
+        try:self.results.clear(); self.preview.setText('Searching…')
+        finally:self.appending_results=False
+        self.request_search_page()
+    def load_more(self):
+        session=self.search_session
+        if not session or not session.page or not session.has_more or self.jobs or not self.search_matches_controls():return
+        self.page_timer.stop(); self.page_error=False; self.request_search_page()
+    def request_search_page(self):
+        session=self.search_session; provider=self.providers[session.provider]; page=session.page+1
+        self.result_count.setText(f'Loading page {page}…')
+        self.statusBar().showMessage(f'Searching {provider.name} — page {page}…')
+        def found(result):
+            self.appending_results=True
+            try:
+                bar=self.results.verticalScrollBar(); old=bar.value(); fresh=session.append(result)
+                for record in fresh:
+                    row=QListWidgetItem(record['name']); row.setToolTip(record['name']+' — '+record['collection']); row.setData(Qt.ItemDataRole.UserRole,record)
+                    key=self.result_key(record); cached=self.cache.get(key) or self.thumb_cache.get(key)
+                    if cached:
+                        try:row.setIcon(QIcon(self.preview_pixmap(cached[0])))
+                        except ValueError:pass
+                    elif key!=self.thumb_key:self.thumb_queue.append(record)
+                    self.add_tile(self.results,row)
+                self.results.doItemsLayout(); self.results.viewport().update()
+                if page==1:
+                    if fresh:self.results.setCurrentRow(0)
+                    else:self.preview.setText('No results')
+                else:bar.setValue(old)
+                count=self.results.count(); suffix=' • more available' if session.has_more else (' • end' if provider.name=='SVG Repo' else '')
+                self.result_count.setText(f'{count} results{suffix}')
+                self.statusBar().showMessage(f'{count} results — thumbnails load progressively')
+            finally:
+                self.appending_results=False; self.update_paging(); self.thumb_timer.start(50)
+        def failed(msg):
+            self.page_error=True
+            self.result_count.setText(f'{self.results.count()} results • page failed' if page>1 else 'Search failed')
+            if page==1:self.preview.setText('Search failed — try Search again')
+            self.statusBar().showMessage(msg); self.result_count.setToolTip(msg); self.update_paging()
+        self.result_count.setToolTip('')
+        self.start_job(lambda:provider.search_page(session.query,session.style,page,session.cursor),found,failed)
     @staticmethod
     def result_key(result):return (result['provider'],result['id'],result.get('slug',''))
     def current_result(self):
@@ -686,7 +734,9 @@ class MainWindow(QMainWindow):
             for n in range(self.results.count()):
                 row=self.results.item(n)
                 if self.result_key(row.data(Qt.ItemDataRole.UserRole))==key:row.setIcon(QIcon(pix))
-            self.results.doItemsLayout(); self.results.viewport().update()
+            previous=self.appending_results; self.appending_results=True
+            try:self.results.doItemsLayout(); self.results.viewport().update()
+            finally:self.appending_results=previous
             current=self.current_result()
             if current and self.result_key(current)==key:self.display_preview(data,meta)
         except Exception as e:self.mark_thumbnail_failed(key,str(e))

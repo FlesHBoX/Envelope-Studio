@@ -2,6 +2,7 @@
 from pathlib import Path
 import asyncio, hashlib, json, re
 from collections import OrderedDict
+from dataclasses import dataclass
 from xml.parsers import expat
 from xml.dom import minidom
 from urllib.parse import urlencode, urlsplit
@@ -72,6 +73,63 @@ class PreviewCache:
         self.data[key]=value; self.size+=len(value[0])
         while self.size>self.limit:self.size-=len(self.data.popitem(last=False)[1][0])
 
+@dataclass
+class SearchPage:
+    results: list
+    has_more: bool = False
+    cursor: str | int | None = None
+
+
+def paginated_args(args, schema, page, cursor=None):
+    """Use the server's advertised input schema for continuation requests."""
+    properties=schema.get('properties', {})
+    args=dict(args)
+    if 'cursor' in properties and cursor is not None:
+        args['cursor']=cursor
+    elif 'page' in properties:
+        prop=properties['page']; start=prop.get('default',prop.get('minimum',1))
+        if not isinstance(start,int) or isinstance(start,bool):start=1
+        args['page']=start+page-1
+    elif 'offset' in properties:
+        args['offset']=(page-1)*args['limit']
+    else:
+        raise ValueError('SVG Repo does not advertise a supported pagination parameter. Use Browse SVG Repo in browser.')
+    return args
+
+
+def page_info(data, count, page, limit=24):
+    """Prefer explicit continuation metadata; fall back to full-page detection."""
+    if not isinstance(data,dict):return count>=limit,None
+    meta={**data,**(data.get('pagination') if isinstance(data.get('pagination'),dict) else {})}
+    cursor=meta.get('next_cursor',meta.get('nextCursor'))
+    if not isinstance(cursor,(str,int)) or isinstance(cursor,bool):cursor=None
+    if not count:return False,None
+    for key in ('has_more','hasMore','has_next','hasNext','has_next_page'):
+        if isinstance(meta.get(key),bool):return meta[key],cursor
+    for key in ('next_page','nextPage','next_cursor','nextCursor'):
+        if key in meta:return meta[key] is not None and meta[key] is not False and meta[key]!='',cursor
+    total=meta.get('total_pages',meta.get('totalPages'))
+    if isinstance(total,int) and not isinstance(total,bool):return page<total,cursor
+    total=meta.get('total_count',meta.get('total'))
+    if isinstance(total,int) and not isinstance(total,bool):return page*limit<total,cursor
+    return count>=limit,cursor
+
+
+class SearchSession:
+    """State of one explicit query, independent of the editable UI fields."""
+    def __init__(self,provider,query,style):
+        self.provider=provider;self.query=query;self.style=style
+        self.page=0;self.cursor=None;self.has_more=True;self.seen=set()
+    def append(self,result):
+        fresh=[]
+        for record in result.results:
+            key=(record['provider'],record['id'])
+            if key not in self.seen:self.seen.add(key);fresh.append(record)
+        self.page+=1;self.cursor=result.cursor
+        # Stop if a provider ignores pagination or returns a repeated/empty page.
+        self.has_more=bool(fresh and result.has_more)
+        return fresh
+
 class IconifyProvider:
     name='Iconify'
     def search(self, query, style="all"):
@@ -88,6 +146,8 @@ class IconifyProvider:
                 collection=info.get('name',prefix),author=info.get('author',{}),license=license,
                 source=f'https://icon-sets.iconify.design/{prefix}/{name}/'))
         return results
+    def search_page(self,query,style='all',page=1,cursor=None):
+        return SearchPage(self.search(query,style)) if page==1 else SearchPage([])
     def thumbnail(self,result):return self.download(result),result,True
     def download(self, result):
         id=result['id']
@@ -111,6 +171,13 @@ class SVGRepoProvider:
         async with streamablehttp_client(self.endpoint,timeout=timedelta(seconds=20),sse_read_timeout=timedelta(seconds=30)) as (read,write,_):
             async with ClientSession(read,write,read_timeout_seconds=timedelta(seconds=30)) as session:
                 await session.initialize()
+                arguments=dict(arguments)
+                continuation=arguments.pop('_pagination',None)
+                if continuation is not None:
+                    tools=await session.list_tools()
+                    definition=next((t for t in tools.tools if t.name==tool),None)
+                    if definition is None:raise ValueError('SVG Repo search tool is unavailable.')
+                    arguments=paginated_args(arguments,definition.inputSchema,**continuation)
                 response=await session.call_tool(tool,arguments)
                 if response.isError: raise ValueError('SVG Repo: '+ ' '.join(getattr(x,'text','') for x in response.content)[:500])
                 if response.structuredContent is not None:
@@ -133,14 +200,19 @@ class SVGRepoProvider:
         lic={'title':lic.get('title') or lic.get('name') or lic.get('label') or lic.get('type') or 'Check original asset license','url':lic.get('url') or row.get('license_url') or f'https://www.svgrepo.com/svg/{id}/{slug}/'}
         return dict(id=id,slug=slug,name=str(title),provider='SVG Repo',collection=str(collection),license=lic,author=row.get('author'),source=f'https://www.svgrepo.com/svg/{id}/{slug}/',download_url=row.get('download_url'),preview_url=row.get('preview_url'))
     def search(self,query,style='all'):
+        return self.search_page(query,style).results
+    def search_page(self,query,style='all',page=1,cursor=None):
+        if not isinstance(page,int) or page<1:raise ValueError('Invalid search page.')
         if style not in self.styles:raise ValueError('Unknown SVG Repo style.')
         if not 2<=len(query)<=20 or len(query.split())>2:raise ValueError('SVG Repo searches accept one or two keywords, 2–20 characters total.')
         args={'query':query,'limit':24}
         if style!='all':args['style']=style
+        if page>1:args['_pagination']={'page':page,'cursor':cursor}
         data=self._call('search_icons',args)
         rows=data if isinstance(data,list) else next((data[k] for k in ('icons','results','items') if isinstance(data.get(k),list)),None)
         if rows is None:raise ValueError('Unrecognized SVG Repo search result structure.')
-        return [self._record(row) for row in rows]
+        more,next_cursor=page_info(data,len(rows),page,args['limit'])
+        return SearchPage([self._record(row) for row in rows],more,next_cursor)
     def retrieve(self,result):
         args={'id':int(result['id']),'slug':result['slug']}
         data=self._call('get_icon',args)

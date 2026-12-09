@@ -105,3 +105,23 @@ class QtTests(unittest.TestCase):
         self.assertEqual(len(w.selected_ids()),2)
         QTest.mousePress(vp,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier,pa);QTest.mouseMove(vp,pa+QPoint(15,0));QTest.mouseRelease(vp,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier,pa+QPoint(15,0))
         self.assertGreater(a.x,old[0]);self.assertAlmostEqual(a.x-old[0],b.x-old[1]);w.undo.undo();self.assertAlmostEqual(w.doc.items[0].x,old[0])
+
+    def test_online_pagination_append_retry_and_reset(self):
+        from unittest.mock import patch
+        from envelope_studio.artwork import SearchPage, SVGRepoProvider
+        w=self.w;w.tabs.setCurrentIndex(1);w.query.setText('dog')
+        def result(i):return SVGRepoProvider._record({'id':i,'slug':f'dog-{i}','title':f'Dog {i}'})
+        first=SearchPage([result(i) for i in range(24)],True)
+        second=SearchPage([result(i) for i in range(23,30)],False)
+        def synchronous(fn,success,failure=None):
+            try:value=fn()
+            except Exception as e:failure(str(e))
+            else:success(value)
+        with patch.object(w,'start_job',side_effect=synchronous),patch.object(w.providers['SVG Repo'],'search_page',side_effect=[first,ValueError('offline'),second,SearchPage([],False)]) as search:
+            w.search_online();w.thumb_timer.stop();self.assertEqual(w.results.count(),24);self.assertTrue(w.more_btn.isEnabled())
+            w.results.setCurrentRow(4);w.page_timer.stop();current=w.current_result()
+            w.load_more();self.assertEqual(w.results.count(),24);self.assertEqual(w.more_btn.text(),'Retry page');self.assertTrue(w.more_btn.isEnabled())
+            w.load_more();w.thumb_timer.stop();self.assertEqual(w.results.count(),30);self.assertEqual(w.current_result(),current);self.assertFalse(w.more_btn.isEnabled())
+            self.assertEqual(search.call_args_list[1].args,search.call_args_list[2].args)
+            w.query.setText('cat');w.search_online();w.thumb_timer.stop();self.assertEqual(w.results.count(),0);self.assertEqual(w.search_session.page,1)
+        w.page_timer.stop()
