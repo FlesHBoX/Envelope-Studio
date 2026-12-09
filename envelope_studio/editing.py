@@ -65,3 +65,26 @@ def resized(item, corner, world, keep=False, minimum=2.16):
 def rotation_delta(center,start,end):
     a=math.atan2(start[1]-center[1],start[0]-center[0]); b=math.atan2(end[1]-center[1],end[0]-center[0])
     return (math.degrees(b-a)+180)%360-180
+
+def resize_cursor_index(dx,dy):
+    """Nearest of four screen-space resize directions (modulo 180°)."""
+    return int(math.floor((math.degrees(math.atan2(dy,dx))%180+22.5)/45))%4
+
+def paste_position(item,items,width,height,step=7.2):
+    """Keep source coordinates unless another object already starts there.
+
+    Try a small diagonal cascade in the page, then search the page for a
+    vacant position. Do not change the source object's size or rotation.
+    """
+    occupied=[(i.x,i.y) for i in items]
+    def free(x,y):return all(abs(x-a)>.1 or abs(y-b)>.1 for a,b in occupied)
+    if free(item.x,item.y):return item.x,item.y
+    for sx,sy in ((1,1),(-1,-1),(1,-1),(-1,1)):
+        for n in range(1,len(occupied)+2):
+            x,y=item.x+sx*n*step,item.y+sy*n*step
+            if 0<=x<=width-item.w and 0<=y<=height-item.h and free(x,y):return x,y
+    # Oversized or intentionally off-page objects can still be pasted.
+    for n in range(1,len(occupied)+2):
+        x,y=item.x+n*step,item.y+n*step
+        if free(x,y):return x,y
+    return item.x,item.y

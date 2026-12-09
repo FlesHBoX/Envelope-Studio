@@ -1,6 +1,6 @@
-# Envelope Studio — 0.3.0 (development prototype)
+# Envelope Studio — 0.4.0 (development prototype)
 
-A local, native PySide6 envelope editor for Windows. Designed around physical page coordinates rather than browser print scaling. This is a source-code prototype. The user confirmed v0.1 native vector printing, scale, orientation, document saving and Iconify artwork import on Windows; The user also confirmed v0.2 driver margin detection and successful printing of a custom envelope. v0.3 GUI and printing have not been run in the authoring environment.
+A local, native PySide6 envelope editor for Windows. Designed around physical page coordinates rather than browser print scaling. This is a source-code prototype. The user confirmed v0.1 native vector printing, scale, orientation, document saving and Iconify artwork import on Windows; The user also confirmed v0.2 driver margin detection and successful printing of a custom envelope. The user confirmed all 18 v0.3 acceptance checks on Windows, including SVG Repo, GUI editing, dark mode, native printing and PDF dimensions. The authoring environment has not run v0.4 Qt/Windows tests.
 
 ## Start on Windows
 
@@ -57,24 +57,34 @@ envelope_studio/
   editing.py                  Clipboard payload, snapshot and handle geometry
   history.py                  QUndoStack transaction commands
   appearance.py               Persistent light/dark/system palettes
+  recent.py                   Recent-file and folder helpers
 examples/Snake Sample.envlp   Self-contained test design
 tests/test_core.py            Standard-library model and artwork tests
 tests/test_editing.py         Pure geometry, clipboard and thumbnail provider tests
 tests/test_qt.py              Optional Qt integration smoke tests
+tests/test_recent.py          Recent-file, paste-placement and cursor-direction tests
 ```
 
-Run tests with `python -m unittest discover -s tests -v` (or use the venv Python on Windows). All 16 standard-library tests pass; both Qt integration smoke tests are skipped when PySide6 is absent. All source files compile. Native printing code is unchanged from v0.2; the GUI and live provider requests remain untested here. The optional Qt tests use offscreen rendering and a separate settings namespace. There are no new dependencies or changes to version-1 documents in v0.3.
+Run tests with `python -m unittest discover -s tests -v` (or use the venv Python on Windows). All 21 standard-library tests pass; four Qt integration smoke tests are skipped when PySide6 is absent. All source files compile. Native print transformations are unchanged from v0.3, which the user tested successfully; the v0.4 GUI remains untested here. The optional Qt tests use offscreen rendering and a separate settings namespace. There are no new dependencies or changes to version-1 documents in v0.4.
+
+## 0.4.0 refinements
+
+- Both artwork grids now assign a placeholder icon and an explicit item size before insertion, with a relayout when thumbnails arrive or sizes change. This addresses a reported first-load clipping bug; Windows visual verification is still needed.
+- Transform handles use directional resize cursors and a custom circular-arrow rotation cursor. Qt's hover processing runs before the explicit handle cursor is set.
+- Paste retains the source position if no object starts there. When a position is occupied, normal paste tries a 0.1-inch diagonal cascade (reversing direction near the page boundary). Ctrl+Shift+V / Edit > Paste in place overrides this. Selection and a status message confirm the new object. The operation remains undoable.
+- File > Recent files lists the 12 most recently opened or saved envelopes, with duplicate suppression and paths in tooltips. Missing files can be removed individually; Clear recent files clears the list but leaves files on disk. New/Open/Save remember the last successful design folder; PDF export remembers a separate folder. These preferences stay in local Qt settings.
+- Calibration adds a 3/4-inch comb on each edge for envelopes at least 3 x 2.5 inches, marked every 1/16 inch with labels at 1/4, 1/2 and 3/4. Measure the center ruler and the physical distances to each one-inch crosshair first. If crosshairs measure correctly but outer borders are absent, clipping is likely. If a pair of opposite crosshairs are displaced in opposite directions relative to the nearest edge, investigate registration/offset. Compare a native calibration print with the exported PDF printed at actual size using the same media/tray settings. No automatic scaling or offset correction was added. Reported driver margins need not match real hardware margins.
 
 ## 0.3.0 editing and appearance
 
 - Select one unlocked object on the canvas. Drag a square corner handle to resize about its opposite corner; drag the circular handle to rotate about its center. Hold Shift while rotating to snap to 15-degree increments. Hold Shift while resizing to keep proportions; artwork also respects the existing Keep aspect ratio checkbox. Text resizing changes the text box, not font size. Escape cancels an active handle gesture. Locked objects have no transform handles.
-- Canvas and layer list: Ctrl+C copy, Ctrl+X cut, Ctrl+V paste, Ctrl+D duplicate, Delete remove, Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo. Object clipboard actions operate on one selected object and embed asset bytes and license metadata so artwork can be pasted between documents or windows. Paste offsets the new unlocked object by 1/6 inch in both axes. Plain text from the OS clipboard can also be pasted as a text object. Text-entry fields keep their native editing shortcuts; menu Edit > Undo/Redo operates on the document. Clipboard actions can contain private addresses, so consider OS clipboard history before copying sensitive text.
+- Canvas and layer list: Ctrl+C copy, Ctrl+X cut, Ctrl+V paste, Ctrl+D duplicate, Delete remove, Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo. Object clipboard actions operate on one selected object and embed asset bytes and license metadata so artwork can be pasted between documents or windows. As of v0.4, paste preserves source coordinates if available, otherwise cascades by 0.1 inch to avoid exact coincident positions. Ctrl+Shift+V explicitly pastes in place. Plain text from the OS clipboard can also be pasted as a text object. Text-entry fields keep their native editing shortcuts; menu Edit > Undo/Redo operates on the document. Clipboard actions can contain private addresses, so consider OS clipboard history before copying sensitive text.
 - Canvas arrow keys nudge selected unlocked objects by 0.01 inch; Shift+arrow moves by 0.1 inch. Related nudges or text edits merge into a single undo command within 750 ms. Document history supports 100 commands and tracks the saved state. Dragging, resizing, rotation, text/property changes, locking, ordering, page size and object additions/deletions are undoable. History is session-only and resets on New/Open; it does not undo persistent artwork library downloads or printer/application settings.
 - Settings > Appearance > Follow system / Light / Dark persists the choice. Follow system uses Qt's reported OS color scheme. The Fusion widget style uses explicit palettes for predictable rendering; the envelope and thumbnails stay white. Native Windows dialogs and title bars are OS-controlled and may look different.
 - The artwork browser progressively fills the grid without clicking each result. The local/online grids share the thumbnail size setting. A selected result being fetched cannot be added until its request completes. A failed thumbnail can be retried or the original explicitly downloaded. Closing while a network request is active cancels queued previews and asks you to close again after the current request finishes.
-- Calibration behavior is deliberately unchanged; profile margins are guides, not print offsets. No new changes to native print output or PDF dimensions.
+- Calibration profile margins are guides, not print offsets. v0.4 adds edge comb rulers; native print transformations and PDF dimensions are unchanged.
 
-Future iterations: non-destructive artwork recoloring/grayscale/outline transforms, canvas file drops, multiple-object clipboard selection, richer thumbnail browsing/pagination, tags/favorites, live printer preview, per-media profiles, batch printing, recent files, installer and app icon. No source scraping is performed.
+Future iterations: non-destructive artwork recoloring/grayscale/outline transforms, canvas file drops, multiple-object clipboard selection, richer thumbnail browsing/pagination, tags/favorites, live printer preview, per-media profiles, batch printing, installer and app icon. No source scraping is performed.
 
 ## Git and privacy
 

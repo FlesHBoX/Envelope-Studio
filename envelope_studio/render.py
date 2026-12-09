@@ -99,6 +99,26 @@ class Renderer:
         p.drawLine(QPointF(w/2-135,y-36),QPointF(w/2-135,y+36))
         for yy in (y-36,y+36): p.drawLine(QPointF(w/2-140,yy),QPointF(w/2-130,yy))
         center(h-59,'BOTTOM EDGE — check rotation, offsets and clipping')
+        # Edge combs begin at the actual page boundary, so the first visible
+        # part of the baseline measures clipping directly. Tick spacing 1/16 in.
+        # Keep them away from the center scale and the corner crosshairs.
+        if w>=216 and h>=180:
+            self.edge_comb(p,0,h/2,0)
+            self.edge_comb(p,w,h/2,180)
+            self.edge_comb(p,w*.25,0,90)
+            self.edge_comb(p,w*.75,h,-90)
+    @staticmethod
+    def edge_comb(p,x,y,angle):
+        p.save()
+        try:
+            p.translate(x,y);p.rotate(angle)
+            p.setPen(QPen(QColor('black'),0.7));p.drawLine(QPointF(0,0),QPointF(54,0))
+            font=QFont('Arial');font.setPixelSize(6);p.setFont(font)
+            for n in range(1,13):
+                xx=n*4.5; tick=6 if n%4==0 else (4 if n%2==0 else 2)
+                p.drawLine(QPointF(xx,-tick),QPointF(xx,tick))
+                if n%4==0:p.drawText(QPointF(xx-4,13),{4:'1/4',8:'1/2',12:'3/4'}[n])
+        finally:p.restore()
 
 def page_layout(doc):
     w,h=doc.width,doc.height

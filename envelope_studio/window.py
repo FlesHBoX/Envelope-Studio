@@ -2,15 +2,16 @@ from dataclasses import asdict
 from pathlib import Path
 import copy, json, uuid
 from PySide6.QtCore import Qt, QRectF, QPointF, QSettings, QStandardPaths, QObject, Signal, Slot, QRunnable, QThreadPool, QUrl, QTimer, QByteArray, QSize, QMimeData
-from PySide6.QtGui import QAction, QColor, QPen, QBrush, QTransform, QPainter, QDesktopServices, QPixmap, QIcon, QFont, QPageLayout, QUndoStack, QActionGroup, QKeySequence
+from PySide6.QtGui import QAction, QColor, QPen, QBrush, QTransform, QPainter, QDesktopServices, QPixmap, QIcon, QFont, QPageLayout, QUndoStack, QActionGroup, QKeySequence, QCursor, QPainterPath
 from PySide6.QtWidgets import (QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QGraphicsView,QGraphicsScene,QGraphicsItem,QGraphicsRectItem,QFileDialog,QMessageBox,QInputDialog,QDialog,QDialogButtonBox,QDoubleSpinBox,QSpinBox,QComboBox,QCheckBox,QLineEdit,QPlainTextEdit,QLabel,QPushButton,QListWidget,QListWidgetItem,QSplitter,QTabWidget,QAbstractItemView,QApplication,QFontComboBox,QListView,QSlider)
 from PySide6.QtPrintSupport import QPrinter,QPrinterInfo,QPrintDialog
 from .model import Document, Item, PT, MAX_ASSET
 from .artwork import Library, IconifyProvider, SVGRepoProvider, PreviewCache, validate_svg
 from .render import Renderer, Profile, configure_printer, output, export_pdf, verify_page
-from .editing import snapshot, clipboard_encode, clipboard_decode, MIME, resized, rotation_delta, local_to_world
+from .editing import snapshot, clipboard_encode, clipboard_decode, MIME, resized, rotation_delta, local_to_world, paste_position, resize_cursor_index
 from .history import EditCommand
 from .appearance import apply_theme
+from .recent import recent_add, recent_read, existing_folder
 
 class ArtItem(QGraphicsItem):
     def __init__(self, model, renderer, changed):
@@ -46,6 +47,26 @@ class Canvas(QGraphicsView):
         self.setRenderHints(QPainter.RenderHint.Antialiasing|QPainter.RenderHint.SmoothPixmapTransform|QPainter.RenderHint.TextAntialiasing)
         self.setBackgroundBrush(QColor('#e0e4e9')); self.setMinimumSize(460,260)
         scene.selectionChanged.connect(self.viewport().update)
+        self.rotation_cursor=self.make_rotation_cursor()
+    @staticmethod
+    def make_rotation_cursor():
+        pix=QPixmap(32,32); pix.fill(Qt.GlobalColor.transparent)
+        path=QPainterPath(); path.arcMoveTo(QRectF(6,6,20,20),40); path.arcTo(QRectF(6,6,20,20),40,285)
+        path.moveTo(17.5,23.5); path.lineTo(24.2,21.7); path.lineTo(25,28.5)
+        p=QPainter(pix); p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for color,width in [('white',4.5),('black',2)]:
+            pen=QPen(QColor(color),width); pen.setCapStyle(Qt.PenCapStyle.RoundCap); pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin); p.setPen(pen); p.drawPath(path)
+        p.end(); return QCursor(pix,16,16)
+    def handle_cursor(self,g,k):
+        if k=='rotate':return self.rotation_cursor
+        i=g.model; a=self.mapFromScene(g.mapToScene(QPointF(i.w if k[0]>0 else 0,i.h if k[1]>0 else 0)))
+        b=self.mapFromScene(g.mapToScene(QPointF(0 if k[0]>0 else i.w,0 if k[1]>0 else i.h)))
+        shapes=(Qt.CursorShape.SizeHorCursor,Qt.CursorShape.SizeFDiagCursor,Qt.CursorShape.SizeVerCursor,Qt.CursorShape.SizeBDiagCursor)
+        return QCursor(shapes[resize_cursor_index(a.x()-b.x(),a.y()-b.y())])
+    def update_handle_cursor(self,pos):
+        g,k=self.hit(pos)
+        if g:self.viewport().setCursor(self.handle_cursor(g,k))
+        else:self.viewport().unsetCursor()
     def fit(self): self.fitInView(self.scene().sceneRect(),Qt.AspectRatioMode.KeepAspectRatio)
     def resizeEvent(self,e): super().resizeEvent(e); self.fit()
     def handles(self):
@@ -76,7 +97,7 @@ class Canvas(QGraphicsView):
         if e.button()==Qt.MouseButton.LeftButton:
             g,k=self.hit(e.position())
             if g:
-                self.setFocus(); self.gesture=(g,k,copy.deepcopy(g.model),self.mapToScene(e.position().toPoint())); e.accept();return
+                self.setFocus(); self.viewport().setCursor(self.handle_cursor(g,k)); self.gesture=(g,k,copy.deepcopy(g.model),self.mapToScene(e.position().toPoint())); e.accept();return
         super().mousePressEvent(e)
     def mouseMoveEvent(self,e):
         if self.gesture:
@@ -92,17 +113,19 @@ class Canvas(QGraphicsView):
                 corner=local_to_world(old,old.w if k[0]>0 else 0,old.h if k[1]>0 else 0)
                 i.x,i.y,i.w,i.h=resized(old,k,(pos.x()+corner[0]-start.x(),pos.y()+corner[1]-start.y()),keep)
             g.sync(); self.viewport().update(); e.accept();return
-        g,k=self.hit(e.position()); self.viewport().setCursor(Qt.CursorShape.CrossCursor if k=='rotate' else Qt.CursorShape.SizeAllCursor if g else Qt.CursorShape.ArrowCursor)
+        # Qt's scene hover processing can reset the viewport cursor. Apply the
+        # handle cursor after the base handler, not before it.
         super().mouseMoveEvent(e)
+        if not e.buttons():self.update_handle_cursor(e.position())
     def mouseReleaseEvent(self,e):
         if self.gesture and e.button()==Qt.MouseButton.LeftButton:
-            _,k,_,_=self.gesture; self.gesture=None; self.window.changed('Rotate object' if k=='rotate' else 'Resize object'); self.viewport().update(); e.accept();return
+            _,k,_,_=self.gesture; self.gesture=None; self.window.changed('Rotate object' if k=='rotate' else 'Resize object'); self.viewport().update(); self.update_handle_cursor(e.position()); e.accept();return
         super().mouseReleaseEvent(e)
     def keyPressEvent(self,e):
         if e.key()==Qt.Key.Key_Escape and self.gesture:
             g,_,old,_=self.gesture; self.gesture=None
             for attr in ('x','y','w','h','rotation'):setattr(g.model,attr,getattr(old,attr))
-            g.sync();self.viewport().update();e.accept();return
+            g.sync();self.viewport().update();self.viewport().unsetCursor();e.accept();return
         directions={Qt.Key.Key_Left:(-1,0),Qt.Key.Key_Right:(1,0),Qt.Key.Key_Up:(0,-1),Qt.Key.Key_Down:(0,1)}
         if e.key() in directions and not self.gesture:
             x,y=directions[e.key()]; step=7.2 if e.modifiers() & Qt.KeyboardModifier.ShiftModifier else .72
@@ -179,22 +202,22 @@ class MainWindow(QMainWindow):
         if shortcut:a.setShortcut(shortcut)
         return a
     def build_menu(self):
-        file=self.menuBar().addMenu('&File'); self.action(file,'New',self.new,'Ctrl+N'); self.action(file,'Open…',self.open_dialog,'Ctrl+O'); self.action(file,'Save',self.save,'Ctrl+S'); self.action(file,'Save as…',lambda:self.save(True),'Ctrl+Shift+S'); file.addSeparator(); self.action(file,'Print…',lambda:self.print_document(False),'Ctrl+P'); self.action(file,'Export PDF…',lambda:self.pdf(False)); self.action(file,'Print calibration…',lambda:self.print_document(True)); self.action(file,'Export calibration PDF…',lambda:self.pdf(True)); file.addSeparator(); self.action(file,'Exit',self.close)
+        file=self.menuBar().addMenu('&File'); self.action(file,'New',self.new,'Ctrl+N'); self.action(file,'Open…',self.open_dialog,'Ctrl+O'); self.recent_menu=file.addMenu('Recent files'); self.refresh_recent(); self.action(file,'Save',self.save,'Ctrl+S'); self.action(file,'Save as…',lambda:self.save(True),'Ctrl+Shift+S'); file.addSeparator(); self.action(file,'Print…',lambda:self.print_document(False),'Ctrl+P'); self.action(file,'Export PDF…',lambda:self.pdf(False)); self.action(file,'Print calibration…',lambda:self.print_document(True)); self.action(file,'Export calibration PDF…',lambda:self.pdf(True)); file.addSeparator(); self.action(file,'Exit',self.close)
         edit=self.menuBar().addMenu('&Edit'); edit.addAction(self.undo.createUndoAction(self,'Undo')); edit.addAction(self.undo.createRedoAction(self,'Redo')); edit.addSeparator()
-        self.action(edit,'Copy object',self.copy_object); self.action(edit,'Cut object',self.cut_object); self.action(edit,'Paste object',self.paste_object); self.action(edit,'Duplicate object',self.duplicate); self.action(edit,'Delete object',self.delete); edit.addSeparator(); self.action(edit,'Keyboard shortcuts…',self.shortcut_help)
+        self.action(edit,'Copy object',self.copy_object); self.action(edit,'Cut object',self.cut_object); self.action(edit,'Paste object',self.paste_object); self.action(edit,'Paste in place',lambda:self.paste_object(True)); self.action(edit,'Duplicate object',self.duplicate); self.action(edit,'Delete object',self.delete); edit.addSeparator(); self.action(edit,'Keyboard shortcuts…',self.shortcut_help)
         # Scope document shortcuts to canvas/layers; text and numeric widgets retain native editing.
         for widget in (self.canvas,self.layers):
-            for keys,fn in [('Delete',self.delete),('Ctrl+D',self.duplicate),('Ctrl+C',self.copy_object),('Ctrl+X',self.cut_object),('Ctrl+V',self.paste_object),('Ctrl+Z',self.undo.undo),('Ctrl+Y',self.undo.redo),('Ctrl+Shift+Z',self.undo.redo)]:
+            for keys,fn in [('Delete',self.delete),('Ctrl+D',self.duplicate),('Ctrl+C',self.copy_object),('Ctrl+X',self.cut_object),('Ctrl+V',lambda:self.paste_object()),('Ctrl+Shift+V',lambda:self.paste_object(True)),('Ctrl+Z',self.undo.undo),('Ctrl+Y',self.undo.redo),('Ctrl+Shift+Z',self.undo.redo)]:
                 a=QAction(widget); a.setShortcut(keys); a.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut); a.triggered.connect(fn); widget.addAction(a)
         modes=file.addMenu('Print with rendering mode');
         for label,dpi in [('Vector',0),('Raster — 300 DPI',300),('Raster — 600 DPI',600)]:self.action(modes,label,lambda dpi=dpi:self.print_document(False,dpi))
-        help_menu=self.menuBar().addMenu('&Help'); self.action(help_menu,'About',lambda:QMessageBox.about(self,'About Envelope Studio','Envelope Studio 0.3.0<br>Icons from <a href="https://www.svgrepo.com">SVG Repo</a>.<br>Individual artwork licenses apply.'))
+        help_menu=self.menuBar().addMenu('&Help'); self.action(help_menu,'About',lambda:QMessageBox.about(self,'About Envelope Studio','Envelope Studio 0.4.0<br>Icons from <a href="https://www.svgrepo.com">SVG Repo</a>.<br>Individual artwork licenses apply.'))
         settings=self.menuBar().addMenu('&Settings'); self.action(settings,'Printer profile…',self.edit_profile); self.action(settings,'Envelope size…',self.edit_size)
         appearance=settings.addMenu('Appearance'); self.appearance_group=QActionGroup(self); self.appearance_group.setExclusive(True)
         for label,mode in [('Follow system','system'),('Light','light'),('Dark','dark')]:
             a=QAction(label,self); a.setCheckable(True); a.setChecked(mode==self.settings.value('appearance','system')); a.triggered.connect(lambda checked=False,mode=mode:self.set_appearance(mode)); self.appearance_group.addAction(a); appearance.addAction(a)
     def shortcut_help(self):
-        QMessageBox.information(self,'Keyboard shortcuts','Canvas or object list: Ctrl+C copy, Ctrl+X cut, Ctrl+V paste, Ctrl+D duplicate, Delete remove, Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo.\n\nCanvas: arrow keys move 0.01 in; Shift+arrow moves 0.1 in. Shift while rotating snaps to 15°. Shift while resizing preserves box proportions. Escape cancels a handle drag.\n\nText fields retain their normal editing keys.')
+        QMessageBox.information(self,'Keyboard shortcuts','Canvas or object list: Ctrl+C copy, Ctrl+X cut, Ctrl+V paste, Ctrl+Shift+V paste in place, Ctrl+D duplicate, Delete remove, Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo.\n\nCanvas: arrow keys move 0.01 in; Shift+arrow moves 0.1 in. Shift while rotating snaps to 15°. Shift while resizing preserves box proportions. Escape cancels a handle drag.\n\nText fields retain their normal editing keys.')
     def read_profile(self,name=None):
         name=name or self.settings.value('printer_name','')
         try:return Profile(**json.loads(self.settings.value('profiles/'+str(name),'{}')))
@@ -230,7 +253,7 @@ class MainWindow(QMainWindow):
     def cut_object(self):
         g=self.selected()
         if g and not g.model.locked:self.copy_object();self.delete('Cut object')
-    def paste_object(self):
+    def paste_object(self,in_place=False):
         mime=QApplication.clipboard().mimeData()
         if not mime:return
         try:
@@ -239,7 +262,8 @@ class MainWindow(QMainWindow):
                 if i.kind=='art':Renderer(staged).asset(i.asset); self.doc.assets[i.asset]=staged.assets[i.asset]; self.doc.metadata[i.asset]=staged.metadata.get(i.asset,{})
             elif mime.hasText():i=Item(text=mime.text(),name='Pasted text',x=36,y=90)
             else:return
-            i.x+=12; i.y+=12; self.doc.items.append(i); self.rebuild(i.id); self.changed('Paste object')
+            if not in_place:i.x,i.y=paste_position(i,self.doc.items,self.doc.width,self.doc.height)
+            self.doc.items.append(i); self.rebuild(i.id); self.changed('Paste object'); self.statusBar().showMessage(f'Pasted {i.name} — selected',4000)
         except Exception as e:self.error(e)
     def nudge(self,dx,dy):
         items=[g for g in self.scene.selectedItems() if isinstance(g,ArtItem) and not g.model.locked]
@@ -247,10 +271,23 @@ class MainWindow(QMainWindow):
         for g in items:g.model.x+=dx; g.model.y+=dy; g.sync()
         self.record_edit('Nudge objects',('nudge',tuple(sorted(g.model.id for g in items)))); self.refresh_properties(); self.canvas.viewport().update();return True
     def configure_grid(self,widget):
-        widget.setViewMode(QListView.ViewMode.IconMode); widget.setMovement(QListView.Movement.Static); widget.setResizeMode(QListView.ResizeMode.Adjust); widget.setWrapping(True); widget.setWordWrap(True); widget.setUniformItemSizes(True); widget.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        widget.setViewMode(QListView.ViewMode.IconMode); widget.setMovement(QListView.Movement.Static); widget.setResizeMode(QListView.ResizeMode.Adjust); widget.setWrapping(True); widget.setWordWrap(True); widget.setUniformItemSizes(False); widget.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
     def resize_thumbnails(self,size):
         self.settings.setValue('thumbnail_size',size)
-        for widget in (self.local_list,self.results):widget.setIconSize(QSize(size,size)); widget.setGridSize(QSize(size+24,size+48))
+        for widget in (self.local_list,self.results):
+            widget.setIconSize(QSize(size,size)); widget.setGridSize(QSize(size+24,size+48))
+            for n in range(widget.count()):self.size_tile(widget,widget.item(n))
+            widget.doItemsLayout(); widget.viewport().update()
+    @staticmethod
+    def size_tile(widget,row):
+        size=widget.iconSize().width(); row.setSizeHint(QSize(size+16,size+40))
+    @staticmethod
+    def placeholder_icon():
+        pix=QPixmap(160,160); pix.fill(QColor('white')); p=QPainter(pix)
+        p.setPen(QColor('#888')); p.drawText(pix.rect(),Qt.AlignmentFlag.AlignCenter,'…'); p.end(); return QIcon(pix)
+    def add_tile(self,widget,row):
+        if row.icon().isNull():row.setIcon(self.placeholder_icon())
+        self.size_tile(widget,row); widget.addItem(row)
 
     def rebuild(self,select=None):
         self.loading=True; self.scene.clear(); self.guide_items=[]; self.graphics={}; self.renderer=Renderer(self.doc)
@@ -341,7 +378,7 @@ class MainWindow(QMainWindow):
             row=QListWidgetItem(name); row.setData(Qt.ItemDataRole.UserRole,(str(path),meta)); row.setToolTip(str(meta.get('license',{}).get('title','User imported')))
             try:row.setIcon(QIcon(self.preview_pixmap(path.read_bytes())))
             except (ValueError,OSError):pass
-            self.local_list.addItem(row)
+            self.add_tile(self.local_list,row)
     def add_asset(self,path,meta):
         path=Path(path); data=path.read_bytes(); staged=snapshot(self.doc); key=staged.add_asset(data,path.suffix,meta); aw,ah=Renderer(staged).dimensions(key)
         self.doc.assets[key]=staged.assets[key]; self.doc.metadata[key]=staged.metadata.get(key,{})
@@ -400,12 +437,14 @@ class MainWindow(QMainWindow):
         def found(results):
             self.results.clear(); self.preview.clear(); self.thumb_queue.clear()
             for result in results:
-                row=QListWidgetItem(result['name']); row.setToolTip(result['name']+' — '+result['collection']); row.setData(Qt.ItemDataRole.UserRole,result); self.results.addItem(row)
+                row=QListWidgetItem(result['name']); row.setToolTip(result['name']+' — '+result['collection']); row.setData(Qt.ItemDataRole.UserRole,result)
                 key=self.result_key(result); cached=self.cache.get(key) or self.thumb_cache.get(key)
                 if cached:
                     try:row.setIcon(QIcon(self.preview_pixmap(cached[0])))
                     except ValueError:pass
                 elif key!=self.thumb_key:self.thumb_queue.append(result)
+                self.add_tile(self.results,row)
+            self.results.doItemsLayout(); self.results.viewport().update()
             if results:self.results.setCurrentRow(0)
             else:self.preview.setText('No results')
             self.statusBar().showMessage(f'{len(results)} results (first page) — thumbnails load progressively')
@@ -486,6 +525,7 @@ class MainWindow(QMainWindow):
             for n in range(self.results.count()):
                 row=self.results.item(n)
                 if self.result_key(row.data(Qt.ItemDataRole.UserRole))==key:row.setIcon(QIcon(pix))
+            self.results.doItemsLayout(); self.results.viewport().update()
             current=self.current_result()
             if current and self.result_key(current)==key:self.display_preview(data,meta)
         except Exception as e:self.mark_thumbnail_failed(key,str(e))
@@ -528,8 +568,30 @@ class MainWindow(QMainWindow):
     def new(self):
         if self.jobs:self.error("Finish the artwork request before changing documents.");return
         if self.confirm_discard():self.doc=Document.blank(); self.path=None; self.dirty=False; self.rebuild(); self.reset_history(); self.update_title()
+    def design_folder(self):
+        return existing_folder(self.settings.value('last_design_folder',''),QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation))
+    def refresh_recent(self):
+        self.recent_menu.clear(); paths=recent_read(self.settings.value('recent_files','[]'))
+        for n,path in enumerate(paths,1):
+            label=f'{n}. {Path(path).name}'.replace('&','&&')
+            if not Path(path).is_file():label+=' (missing)'
+            a=self.action(self.recent_menu,label,lambda path=path:self.open_recent(path)); a.setToolTip(path); a.setStatusTip(path)
+        self.recent_menu.setToolTipsVisible(True)
+        if not paths:self.recent_menu.addAction('No recent envelopes').setEnabled(False)
+        else:
+            self.recent_menu.addSeparator(); self.action(self.recent_menu,'Clear recent files',self.clear_recent)
+    def clear_recent(self):
+        self.settings.remove('recent_files'); self.refresh_recent()
+    def open_recent(self,path):
+        if not Path(path).is_file():
+            if QMessageBox.question(self,'File not found',f'{path}\n\nRemove this entry from recent files?')==QMessageBox.StandardButton.Yes:
+                paths=[p for p in recent_read(self.settings.value('recent_files','[]')) if p!=path];self.settings.setValue('recent_files',json.dumps(paths));self.refresh_recent()
+            return
+        self.open_file(path)
+    def remember_document(self,path):
+        path=str(Path(path).absolute()); self.settings.setValue('last_design_folder',str(Path(path).parent)); self.settings.setValue('recent_files',json.dumps(recent_add(recent_read(self.settings.value('recent_files','[]')),path)));self.refresh_recent()
     def open_dialog(self):
-        path,_=QFileDialog.getOpenFileName(self,'Open envelope','','Envelope Studio (*.envlp)')
+        path,_=QFileDialog.getOpenFileName(self,'Open envelope',self.design_folder(),'Envelope Studio (*.envlp)')
         if path:self.open_file(path)
     def open_file(self,path):
         if self.jobs:self.error("Finish the artwork request before changing documents.");return
@@ -538,14 +600,14 @@ class MainWindow(QMainWindow):
             d=Document.load(path); renderer=Renderer(d)
             for i in d.items:
                 if i.kind=='art':renderer.asset(i.asset)
-            self.doc=d; self.path=str(path); self.dirty=False; self.rebuild(); self.reset_history(); self.update_title()
+            self.doc=d; self.path=str(Path(path).absolute()); self.dirty=False; self.rebuild(); self.reset_history(); self.update_title(); self.remember_document(self.path)
         except Exception as e:self.error(e)
     def save(self,as_new=False):
         path=self.path
-        if not path or as_new:path,_=QFileDialog.getSaveFileName(self,'Save envelope',path or 'Untitled.envlp','Envelope Studio (*.envlp)')
+        if not path or as_new:path,_=QFileDialog.getSaveFileName(self,'Save envelope',path or str(Path(self.design_folder())/'Untitled.envlp'),'Envelope Studio (*.envlp)')
         if not path:return False
         if not path.lower().endswith('.envlp'):path+='.envlp'
-        try:self.doc.save(path); self.path=path; self.undo.setClean(); self.history_clean_changed(True); return True
+        try:self.doc.save(path); self.path=str(Path(path).absolute()); self.undo.setClean(); self.history_clean_changed(True); self.remember_document(self.path); return True
         except Exception as e:self.error(e); return False
     def closeEvent(self,event):
         if self.jobs or self.thumb_job:
@@ -600,8 +662,9 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage('Print job submitted; verify physical output.')
         except Exception as e:self.error(e)
     def pdf(self,calibration=False):
-        path,_=QFileDialog.getSaveFileName(self,'Export PDF','calibration.pdf' if calibration else 'envelope.pdf','PDF (*.pdf)')
+        folder=existing_folder(self.settings.value('last_pdf_folder',''),self.design_folder()); name='calibration.pdf' if calibration else (Path(self.path).stem+'.pdf' if self.path else 'envelope.pdf')
+        path,_=QFileDialog.getSaveFileName(self,'Export PDF',str(Path(folder)/name),'PDF (*.pdf)')
         if not path:return
         if not path.lower().endswith('.pdf'):path+='.pdf'
-        try:export_pdf(path,self.doc,Profile(),calibration);self.statusBar().showMessage('PDF exported at actual design size; printer corrections not applied.')
+        try:export_pdf(path,self.doc,Profile(),calibration);self.settings.setValue('last_pdf_folder',str(Path(path).absolute().parent));self.statusBar().showMessage('PDF exported at actual design size; printer corrections not applied.')
         except Exception as e:self.error(e)

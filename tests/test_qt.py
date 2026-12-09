@@ -37,3 +37,18 @@ class QtTests(unittest.TestCase):
         w=self.w;w.set_appearance('dark');self.assertLess(self.app.palette().color(QPalette.ColorRole.Window).lightness(),100)
         w.set_appearance('light');self.assertGreater(self.app.palette().color(QPalette.ColorRole.Window).lightness(),180)
         w.resize_thumbnails(120);self.assertEqual(w.results.iconSize().width(),120);self.assertEqual(w.local_list.iconSize().width(),120)
+    def test_grid_before_and_after_icons(self):
+        from PySide6.QtWidgets import QListWidgetItem
+        from PySide6.QtGui import QIcon
+        w=self.w; w.tabs.setCurrentIndex(1)
+        row=QListWidgetItem('Snake');w.add_tile(w.results,row)
+        self.app.processEvents();self.assertFalse(row.icon().isNull())
+        original=row.sizeHint();self.assertGreaterEqual(original.height(),w.results.iconSize().height()+30)
+        row.setIcon(QIcon(w.preview_pixmap(b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>')))
+        w.results.doItemsLayout();self.app.processEvents();self.assertEqual(row.sizeHint(),original)
+        self.assertGreaterEqual(w.results.visualItemRect(row).height(),w.results.iconSize().height())
+    def test_recent_document(self):
+        from pathlib import Path
+        w=self.w; path=str(Path(self.tmp.name)/'test envelope.envlp');w.doc.save(path);w.open_file(path)
+        self.assertEqual(w.design_folder(),str(Path(path).parent));self.assertIn('test envelope.envlp',w.recent_menu.actions()[0].text())
+        w.clear_recent();self.assertEqual(w.recent_menu.actions()[0].text(),'No recent envelopes')
