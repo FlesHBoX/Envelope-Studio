@@ -21,7 +21,7 @@ Source: "resources\document.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
-Name: "associate"; Description: "Register .envlp and .envlpt in Open with"; Flags: checkedonce
+Name: "associate"; Description: "Register Envelope Studio file associations and printing commands"; Flags: checkedonce
 
 [Icons]
 Name: "{group}\Envelope Studio"; Filename: "{app}\EnvelopeStudio.exe"
