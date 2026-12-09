@@ -9,7 +9,7 @@ class TagCompleter(QCompleter):
         return [tag_prefix(path)]
 
     def pathFromIndex(self, index):
-        return complete_tag(self.widget().text(), super().pathFromIndex(index))
+        return complete_tag(self.widget().text(), index.data())
 
 
 def attach_completion(edit, values, tags=False):

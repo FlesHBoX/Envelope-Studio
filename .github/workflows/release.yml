@@ -1,0 +1,146 @@
+name: Build and publish release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-release:
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14.6"
+
+      - name: Validate release tag
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_NAME -cne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match VERSION ($version)."
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "APP_VERSION=$version"
+
+      - name: Create release environment
+        run: python -m venv .venv
+
+      - name: Install locked dependencies
+        run: .\.venv\Scripts\python.exe -m pip install -r requirements-lock.txt
+
+      - name: Run test suite
+        run: .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+
+      - name: Build application
+        run: .\build.bat
+
+      - name: Install Inno Setup
+        run: choco install innosetup --yes --no-progress
+
+      - name: Build installer
+        run: .\build-installer.bat
+
+      - name: Download corresponding Qt and PySide source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $qtVersion = '6.12.1'
+          $lock = Get-Content requirements-lock.txt
+          foreach ($package in @('PySide6_Addons', 'PySide6_Essentials', 'shiboken6')) {
+            if ($lock -notcontains "$package==$qtVersion") {
+              throw "requirements-lock.txt must pin $package==$qtVersion to match the source archives."
+            }
+          }
+
+          $sourceDir = 'dist\source'
+          New-Item -ItemType Directory -Path $sourceDir -Force | Out-Null
+          $archives = @(
+            @{
+              Name = "qtbase-everywhere-src-$qtVersion.tar.xz"
+              Url = "https://download.qt.io/official_releases/qt/6.12/$qtVersion/submodules/qtbase-everywhere-src-$qtVersion.tar.xz"
+              Sha256 = 'cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53'
+            },
+            @{
+              Name = "qtsvg-everywhere-src-$qtVersion.tar.xz"
+              Url = "https://download.qt.io/official_releases/qt/6.12/$qtVersion/submodules/qtsvg-everywhere-src-$qtVersion.tar.xz"
+              Sha256 = '6a7157a9a0556a129ae6582c7fbe57a0d6c0b83083cfcbd38d5d4a93b30c46e1'
+            },
+            @{
+              Name = "qtimageformats-everywhere-src-$qtVersion.tar.xz"
+              Url = "https://download.qt.io/official_releases/qt/6.12/$qtVersion/submodules/qtimageformats-everywhere-src-$qtVersion.tar.xz"
+              Sha256 = '20a40732228cf0734c5b2335d4a816c1cab97dcdcc6d13073c0b1065e1c6c608'
+            },
+            @{
+              Name = "qttranslations-everywhere-src-$qtVersion.tar.xz"
+              Url = "https://download.qt.io/official_releases/qt/6.12/$qtVersion/submodules/qttranslations-everywhere-src-$qtVersion.tar.xz"
+              Sha256 = '5d537a0b849df9a0586fb20435ce232bc3e21e95025134f6ea8f5cc19622158a'
+            },
+            @{
+              Name = "pyside-setup-everywhere-src-$qtVersion.tar.xz"
+              Url = "https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-$qtVersion-src/pyside-setup-everywhere-src-$qtVersion.tar.xz"
+              Sha256 = '0aa1cc6fccad1a3d326c01a793597d2c7cc9c81a9da2c2dd37e5d0bab04f2300'
+            }
+          )
+
+          $ProgressPreference = 'SilentlyContinue'
+          foreach ($archive in $archives) {
+            $path = Join-Path $sourceDir $archive.Name
+            Invoke-WebRequest -Uri $archive.Url -OutFile $path
+            $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $archive.Sha256) {
+              throw "SHA-256 mismatch for $($archive.Name): expected $($archive.Sha256), got $actual"
+            }
+            Write-Host "Verified $($archive.Name)"
+          }
+
+      - name: Package release assets
+        shell: pwsh
+        run: |
+          $zip = "dist\EnvelopeStudio-$env:APP_VERSION-Windows.zip"
+          $installer = "dist\EnvelopeStudio-$env:APP_VERSION-Setup.exe"
+          if (-not (Test-Path -LiteralPath $installer)) {
+            throw "Installer not found: $installer"
+          }
+          Compress-Archive -Path "dist\EnvelopeStudio" -DestinationPath $zip -Force
+          $sourceArchives = @(Get-ChildItem -LiteralPath "dist\source" -Filter "*.tar.xz" -File)
+          if ($sourceArchives.Count -ne 5) {
+            throw "Expected five corresponding-source archives, found $($sourceArchives.Count)."
+          }
+          $assets = @($zip, $installer) + @($sourceArchives | ForEach-Object { $_.FullName })
+          Get-FileHash -Algorithm SHA256 $assets |
+            ForEach-Object { "$($_.Hash.ToLower())  $([IO.Path]::GetFileName($_.Path))" } |
+            Set-Content -Encoding ascii dist\SHA256SUMS.txt
+
+      - name: Upload manual build artifacts
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: EnvelopeStudio-${{ env.APP_VERSION }}-Windows
+          path: |
+            dist/EnvelopeStudio-${{ env.APP_VERSION }}-Windows.zip
+            dist/EnvelopeStudio-${{ env.APP_VERSION }}-Setup.exe
+            dist/source/*.tar.xz
+            dist/SHA256SUMS.txt
+          compression-level: 0
+
+      - name: Create draft GitHub release
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Envelope Studio v${{ env.APP_VERSION }}
+          generate_release_notes: true
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            dist/EnvelopeStudio-${{ env.APP_VERSION }}-Windows.zip
+            dist/EnvelopeStudio-${{ env.APP_VERSION }}-Setup.exe
+            dist/source/*.tar.xz
+            dist/SHA256SUMS.txt

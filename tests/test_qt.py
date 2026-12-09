@@ -8,17 +8,22 @@ try:
     from PySide6.QtGui import QPalette
     from PySide6.QtWidgets import QApplication
     from envelope_studio.window import MainWindow
-    HAS_QT=True
 except ModuleNotFoundError as exc:
     if not (exc.name or '').startswith('PySide6'):raise
-    HAS_QT=False
+    raise unittest.SkipTest('PySide6 not installed') from exc
 
-@unittest.skipUnless(HAS_QT,'PySide6 not installed')
+def selected_model(window):
+    selected=window.selected()
+    if selected is None:
+        raise AssertionError('Expected a selected object')
+    return selected.model
+
 class QtTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp=tempfile.TemporaryDirectory()
-        cls.app=QApplication.instance() or QApplication([])
+        app=QApplication.instance()
+        cls.app=app if isinstance(app,QApplication) else QApplication([])
         cls.app.setOrganizationName('EnvelopeStudioTest');cls.app.setApplicationName('EnvelopeStudioTest')
         QSettings.setDefaultFormat(QSettings.Format.IniFormat); QSettings.setPath(QSettings.Format.IniFormat,QSettings.Scope.UserScope,cls.tmp.name)
         QStandardPaths.setTestModeEnabled(True)
@@ -27,12 +32,49 @@ class QtTests(unittest.TestCase):
     def setUp(self):
         self.w=MainWindow(); self.w.show(); self.app.processEvents()
     def tearDown(self):
-        self.w.undo.setClean(); self.w.close(); self.app.processEvents()
+        self.w.undo.setClean(); self.app.clipboard().clear(); self.w.close(); self.app.processEvents()
+    def test_about_dialog_shows_licenses_and_runtime_versions(self):
+        import platform
+        from pathlib import Path
+        from unittest.mock import patch
+        from PySide6.QtCore import qVersion
+        from PySide6.QtWidgets import QDialog,QLabel
+        previous_version=self.app.applicationVersion();self.app.setApplicationVersion('0.9.0-rc.1')
+        captured={}
+        def inspect_dialog(dialog):
+            captured['text']='\n'.join(label.text() for label in dialog.findChildren(QLabel))
+            return QDialog.DialogCode.Accepted
+        try:
+            with patch.object(QDialog,'exec',lambda dialog: inspect_dialog(dialog)):
+                self.w.show_about()
+        finally:
+            self.app.setApplicationVersion(previous_version)
+        for expected in (
+            'Envelope Studio',
+            'Version 0.9.0-rc.1',
+            'MIT License',
+            'GNU Lesser General Public License version 3',
+            f'Python runtime: {platform.python_version()}',
+            f'Qt version: {qVersion()}',
+            'Application license',
+            'Third-party licenses and notices',
+            'Library source and replacement information',
+            'Individual artwork licenses apply.',
+        ):
+            self.assertIn(expected,captured['text'])
+        with patch('envelope_studio.window.QDesktopServices.openUrl',return_value=True) as open_url:
+            for key in ('application-license','third-party-notices','library-replacement'):
+                self.w.open_about_resource(key)
+        self.assertEqual(open_url.call_count,3)
+        self.assertEqual(
+            [Path(call.args[0].toLocalFile()).name for call in open_url.call_args_list],
+            ['LICENSE','THIRD_PARTY_NOTICES.md','LIBRARY_REPLACEMENT.md'],
+        )
     def test_undo_redo_clipboard(self):
         w=self.w; count=len(w.doc.items);w.add_text();id=w.selected_id();self.assertEqual(len(w.doc.items),count+1);self.assertTrue(w.dirty)
         w.undo.undo();self.assertEqual(len(w.doc.items),count);self.assertFalse(w.dirty)
         w.undo.redo();self.assertEqual(w.selected_id(),id);w.copy_object();w.paste_object();self.assertEqual(len(w.doc.items),count+2);self.assertNotEqual(w.selected_id(),id)
-        old=w.selected().model.x;w.nudge(.72,0);self.assertAlmostEqual(w.selected().model.x,old+.72);w.undo.undo();self.assertAlmostEqual(w.selected().model.x,old)
+        old=selected_model(w).x;w.nudge(.72,0);self.assertAlmostEqual(selected_model(w).x,old+.72);w.undo.undo();self.assertAlmostEqual(selected_model(w).x,old)
     def test_theme_and_grid(self):
         w=self.w;w.set_appearance('dark');self.assertLess(self.app.palette().color(QPalette.ColorRole.Window).lightness(),100)
         w.set_appearance('light');self.assertGreater(self.app.palette().color(QPalette.ColorRole.Window).lightness(),180)
@@ -52,7 +94,22 @@ class QtTests(unittest.TestCase):
         w=self.w; path=str(Path(self.tmp.name)/'test envelope.envlp');w.doc.save(path);w.open_file(path)
         self.assertEqual(w.design_folder(),str(Path(path).parent));self.assertIn('test envelope.envlp',w.recent_menu.actions()[0].text())
         w.clear_recent();self.assertEqual(w.recent_menu.actions()[0].text(),'No recent envelopes')
-
+    def test_import_succeeds_when_library_index_update_fails(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        raw=b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>'
+        with tempfile.TemporaryDirectory() as td:
+            source=Path(td)/'snake.svg';source.write_bytes(raw)
+            before=len(self.w.doc.items)
+            with patch.object(self.w.library_index,'used',side_effect=OSError('index is corrupt')) as used, patch.object(self.w,'error') as warning, patch.object(self.w.library,'store',wraps=self.w.library.store) as store:
+                self.w.import_paths([str(source)])
+            self.assertEqual(len(self.w.doc.items),before+1)
+            imported=self.w.doc.items[-1]
+            self.assertEqual(self.w.doc.assets[imported.asset],raw)
+            store.assert_called_once()
+            used.assert_called_once()
+            warning.assert_called_once()
+            self.assertIn('Imported, but its organization metadata could not be updated',warning.call_args.args[0])
     def test_window_layout_persistence(self):
         from PySide6.QtCore import QByteArray
         w=self.w
@@ -115,7 +172,9 @@ class QtTests(unittest.TestCase):
         second=SearchPage([result(i) for i in range(23,30)],False)
         def synchronous(fn,success,failure=None):
             try:value=fn()
-            except Exception as e:failure(str(e))
+            except Exception as e:
+                if failure is None:raise
+                failure(str(e))
             else:success(value)
         with patch.object(w,'start_job',side_effect=synchronous),patch.object(w.providers['SVG Repo'],'search_page',side_effect=[first,ValueError('offline'),second,SearchPage([],False)]) as search:
             w.search_online();w.thumb_timer.stop();self.assertEqual(w.results.count(),24);self.assertTrue(w.more_btn.isEnabled())
@@ -123,7 +182,7 @@ class QtTests(unittest.TestCase):
             w.load_more();self.assertEqual(w.results.count(),24);self.assertEqual(w.more_btn.text(),'Retry page');self.assertTrue(w.more_btn.isEnabled())
             w.load_more();w.thumb_timer.stop();self.assertEqual(w.results.count(),30);self.assertEqual(w.current_result(),current);self.assertFalse(w.more_btn.isEnabled())
             self.assertEqual(search.call_args_list[1].args,search.call_args_list[2].args)
-            w.query.setText('cat');w.search_online();w.thumb_timer.stop();self.assertEqual(w.results.count(),0);self.assertEqual(w.search_session.page,1)
+            w.query.setText('cat');w.search_online();w.thumb_timer.stop();self.assertEqual(w.results.count(),0);self.assertIsNotNone(w.search_session);assert w.search_session is not None;self.assertEqual(w.search_session.page,1)
         w.page_timer.stop()
 
     def test_appearance_render_and_undo(self):
@@ -134,7 +193,7 @@ class QtTests(unittest.TestCase):
         key=w.doc.add_asset(raw,'svg');i=Item(kind='art',asset=key,w=10,h=10);w.doc.items.append(i);w.rebuild(i.id);w.changed('Add artwork')
         def pixel():
             image=QImage(10,10,QImage.Format.Format_RGB32);image.fill(QColor('white'));p=QPainter(image)
-            try:Renderer(w.doc).draw_item(p,w.selected().model)
+            try:Renderer(w.doc).draw_item(p,selected_model(w))
             finally:p.end()
             return image.pixelColor(5,5)
         self.assertEqual(pixel().name(),'#ff0000');i.appearance={'colors':{'#ff0000':'#0000ff'}};w.changed('Appearance');self.assertEqual(pixel().name(),'#0000ff')
@@ -207,7 +266,17 @@ class QtTests(unittest.TestCase):
         edit=QLineEdit('cute, out');completer=attach_completion(edit,['dog','outline'],tags=True)
         self.assertEqual(completer.splitPath(edit.text()),['out']);completer.setCompletionPrefix('out')
         self.assertEqual(completer.completionCount(),1)
-        self.assertEqual(completer.pathFromIndex(completer.currentIndex()),'cute, outline')
+        index=completer.completionModel().index(0,0)
+        self.assertEqual(index.data(),'outline')
+        self.assertEqual(completer.pathFromIndex(index),'cute, outline')
+
+    def test_print_raster_memory_limit(self):
+        from envelope_studio.model import Document
+        from envelope_studio.render import raster_dimensions
+        self.assertEqual(raster_dimensions(Document(width=684,height=297),600),(5700,2475))
+        self.assertEqual(raster_dimensions(Document(width=1440,height=1440),300),(6000,6000))
+        with self.assertRaisesRegex(ValueError,'memory limit'):
+            raster_dimensions(Document(width=1440,height=1440),600)
 
     def test_batch_command_dispatch_072(self):
         from pathlib import Path

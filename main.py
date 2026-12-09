@@ -8,6 +8,7 @@ if __name__ == '__main__':
     app.setApplicationName('Envelope Studio')
     app.setOrganizationName('EnvelopeStudio')
     root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
+    app.setApplicationVersion((root / 'VERSION').read_text(encoding='utf-8').strip())
     app.setWindowIcon(QIcon(str(root / 'resources' / 'app.ico')))
     if len(sys.argv) > 1 and sys.argv[1] == "--print":
         from envelope_studio.print_command import print_saved_files

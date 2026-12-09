@@ -13,7 +13,10 @@ htmlcov/
 # Packaging / editor / OS
 build/
 dist/
+version_info.generated.txt
+THIRD_PARTY_LICENSES.txt
 *.spec
+!EnvelopeStudio.spec
 .vscode/
 .idea/
 .DS_Store

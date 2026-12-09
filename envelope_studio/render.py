@@ -9,6 +9,8 @@ from .art_effects import svg_with_effects, needs_raster, tone_lut
 from collections import OrderedDict
 import json, math
 
+MAX_OUTPUT_PIXELS = 40_000_000
+
 @dataclass
 class Profile:
     rotation: int = 0
@@ -20,6 +22,15 @@ class Profile:
     right: float = 18
     bottom: float = 18
     loading_note: str = ""
+
+def raster_dimensions(doc, dpi):
+    if dpi not in (300, 600):
+        raise ValueError('Raster output must use 300 or 600 DPI.')
+    scale = dpi / 72
+    width, height = round(doc.width * scale), round(doc.height * scale)
+    if width * height > MAX_OUTPUT_PIXELS:
+        raise ValueError('Raster output exceeds the memory limit. Use a smaller page or lower DPI.')
+    return width, height
 
 class Renderer:
     def __init__(self, doc):
@@ -178,15 +189,16 @@ def verify_page(device,doc):
 def output(device,doc,profile=None,calibration=False):
     profile=profile or Profile(); verify_page(device,doc)
     renderer=Renderer(doc)
+    raster_size=raster_dimensions(doc,profile.raster) if profile.raster else None
     # Preflight assets before opening the print job.
     if not calibration:
         for i in doc.items:
             if i.kind=='art': renderer.effective_asset(i)
     if isinstance(device,QPrinter): device.setFullPage(True)
     image=None
-    if profile.raster:
-        dpi=profile.raster; s=dpi/72
-        image=QImage(round(doc.width*s),round(doc.height*s),QImage.Format.Format_RGB32)
+    if raster_size:
+        s=profile.raster/72
+        image=QImage(*raster_size,QImage.Format.Format_RGB32)
         if image.isNull(): raise ValueError('Cannot allocate raster image.')
         image.fill(QColor('white')); rp=QPainter(image)
         try:
@@ -213,6 +225,7 @@ def batch_output(device,docs,profile=None):
     if not docs:raise ValueError('No envelopes selected.')
     for doc in docs:
         if abs(doc.width-docs[0].width)>0.01 or abs(doc.height-docs[0].height)>0.01:raise ValueError('Batch envelopes must all be the same size.')
+        if profile.raster:raster_dimensions(doc,profile.raster)
         verify_page(device,doc);renderer=Renderer(doc)
         for item in doc.items:
             if item.kind=='art':renderer.effective_asset(item)
@@ -229,7 +242,7 @@ def batch_output(device,docs,profile=None):
             try:
                 p.scale(device.logicalDpiX()/72,device.logicalDpiY()/72)
                 if profile.raster:
-                    scale=profile.raster/72;image=QImage(round(doc.width*scale),round(doc.height*scale),QImage.Format.Format_RGB32)
+                    scale=profile.raster/72;image=QImage(*raster_dimensions(doc,profile.raster),QImage.Format.Format_RGB32)
                     if image.isNull():raise ValueError('Cannot allocate raster image.')
                     image.fill(QColor('white'));rp=QPainter(image)
                     try:rp.scale(scale,scale);renderer.draw(rp,profile)

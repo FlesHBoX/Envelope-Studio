@@ -36,3 +36,23 @@ class EffectTests(unittest.TestCase):
             base=Path(td);lib=Library(base/'art');a=lib.store(SVG,'svg',{'name':'Zebra'});b=lib.store(SVG.replace(b'red',b'blue'),'svg',{'name':'Dog'});idx=LibraryIndex(base/'index.json');idx.update(a,favorite=True,category='Animals',tags=tags_from_text('stripe, pet, stripe'));idx.used(a)
             self.assertEqual(idx.filtered(lib.entries(),'stripe')[0][0],a);self.assertEqual(idx.filtered(lib.entries(),favorites=True)[0][0],a);self.assertEqual(idx.filtered(lib.entries(),category='Animals')[0][0],a);self.assertEqual(idx.filtered(lib.entries(),sort='recent')[0][0],a);self.assertEqual(idx.filtered(lib.entries())[0][0],b)
             self.assertEqual(LibraryIndex(base/'index.json').get(a)['tags'],['pet','stripe']);lib.store(SVG,'svg',{'name':'Zebra revised'});self.assertTrue(idx.get(a)['favorite'])
+    def test_library_index_merges_updates_across_instances_and_imports_json(self):
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'index.json';legacy={'old.svg':{'category':'Archive'}}
+            path.write_text(json.dumps(legacy),encoding='utf-8')
+            first=LibraryIndex(path);second=LibraryIndex(path)
+            first.update('snake.svg',favorite=True)
+            second.update('dog.svg',favorite=True)
+            second.update('snake.svg',category='Reptiles')
+            self.assertTrue(first.get('snake.svg')['favorite'])
+            self.assertEqual(first.get('snake.svg')['category'],'Reptiles')
+            self.assertTrue(second.get('dog.svg')['favorite'])
+            self.assertEqual(second.get('old.svg')['category'],'Archive')
+            self.assertEqual(json.loads(path.read_text(encoding='utf-8')),legacy)
+    def test_corrupt_library_index_is_preserved(self):
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'index.json';path.write_text('{broken',encoding='utf-8')
+            index=LibraryIndex(path)
+            self.assertIsNotNone(index.load_error)
+            with self.assertRaisesRegex(OSError,'could not be read'):index.update('snake.svg',favorite=True)
+            self.assertEqual(path.read_text(encoding='utf-8'),'{broken')

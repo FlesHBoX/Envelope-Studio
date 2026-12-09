@@ -1,23 +1,43 @@
 ; Build the onedir application with build.bat before compiling in Inno Setup 6.
+#if GetEnv("APP_VERSION") == ""
+  #define VersionFile FileOpen(AddBackslash(SourcePath) + "VERSION")
+  #define AppVersion Trim(FileRead(VersionFile))
+  #expr FileClose(VersionFile)
+  #undef VersionFile
+#else
+  #define AppVersion GetEnv("APP_VERSION")
+#endif
 [Setup]
 AppId=EnvelopeStudio
 AppName=Envelope Studio
-AppVersion=0.7.2
+AppVersion={#AppVersion}
 DefaultDirName={localappdata}\Programs\Envelope Studio
 DefaultGroupName=Envelope Studio
 PrivilegesRequired=lowest
 OutputDir=dist
-OutputBaseFilename=EnvelopeStudio-0.7.2-Setup
+OutputBaseFilename=EnvelopeStudio-{#AppVersion}-Setup
 SetupIconFile=resources\app.ico
 UninstallDisplayIcon={app}\EnvelopeStudio.exe
 Compression=lzma2
 SolidCompression=yes
 ChangesAssociations=yes
 WizardStyle=modern
+LicenseFile=LICENSE
 
 [Files]
 Source: "dist\EnvelopeStudio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "resources\document.ico"; DestDir: "{app}"; Flags: ignoreversion
+
+[InstallDelete]
+Type: files; Name: "{app}\_internal\PySide6\Qt6Pdf.dll"
+Type: files; Name: "{app}\_internal\PySide6\Qt6VirtualKeyboard.dll"
+Type: files; Name: "{app}\_internal\PySide6\Qt6Qml.dll"
+Type: files; Name: "{app}\_internal\PySide6\Qt6QmlMeta.dll"
+Type: files; Name: "{app}\_internal\PySide6\Qt6QmlModels.dll"
+Type: files; Name: "{app}\_internal\PySide6\Qt6QmlWorkerScript.dll"
+Type: files; Name: "{app}\_internal\PySide6\Qt6Quick.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\imageformats\qpdf.dll"
+Type: files; Name: "{app}\_internal\PySide6\plugins\platforminputcontexts\qtvirtualkeyboardplugin.dll"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked

@@ -1,7 +1,7 @@
 from dataclasses import asdict
 from pathlib import Path
-import copy, json, uuid
-from PySide6.QtCore import Qt, QRectF, QPointF, QSettings, QStandardPaths, QObject, Signal, Slot, QRunnable, QThreadPool, QUrl, QTimer, QByteArray, QSize, QMimeData
+import copy, json, platform, uuid
+from PySide6.QtCore import Qt, QRectF, QPointF, QSettings, QStandardPaths, QObject, Signal, Slot, QRunnable, QThreadPool, QUrl, QTimer, QByteArray, QSize, QMimeData, qVersion
 from PySide6.QtGui import QAction, QColor, QPen, QBrush, QTransform, QPainter, QDesktopServices, QPixmap, QIcon, QFont, QPageLayout, QUndoStack, QActionGroup, QKeySequence, QCursor, QPainterPath
 from PySide6.QtWidgets import (QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QGraphicsView,QGraphicsScene,QGraphicsItem,QGraphicsRectItem,QFileDialog,QMessageBox,QInputDialog,QDialog,QDialogButtonBox,QDoubleSpinBox,QSpinBox,QComboBox,QCheckBox,QLineEdit,QPlainTextEdit,QLabel,QPushButton,QListWidget,QListWidgetItem,QSplitter,QTabWidget,QAbstractItemView,QApplication,QFontComboBox,QListView,QSlider)
 from PySide6.QtPrintSupport import QPrinter,QPrinterInfo,QPrintDialog,QAbstractPrintDialog
@@ -235,6 +235,13 @@ class MainWindow(QMainWindow):
         self.apply_appearance(); self.update_download_button(); QApplication.instance().styleHints().colorSchemeChanged.connect(self.system_appearance_changed)
         self.restore_window_layout()
         self.statusBar().showMessage('Ready — select an object to edit; drag to move. Dimensions are in inches.')
+        if self.library_index.load_error:
+            QTimer.singleShot(
+                0,
+                lambda: self.error(
+                    f'Could not read artwork organization data from {self.library_index.path} '
+                    f'(legacy JSON: {self.library_index.legacy_path}). Changes will not be saved. '
+                    f'Details: {self.library_index.load_error}'))
     def button(self,text,fn,layout):
         b=QPushButton(text); b.clicked.connect(lambda checked=False:fn()); layout.addWidget(b); return b
     def build_ui(self):
@@ -307,11 +314,48 @@ class MainWindow(QMainWindow):
         self.action(compose,'Distribute horizontally (equal gaps)',lambda:self.distribute_selection(0));self.action(compose,'Distribute vertically (equal gaps)',lambda:self.distribute_selection(1));self.action(compose,'Grid and snapping…',self.edit_snapping)
         modes=file.addMenu('Print with rendering mode');
         for label,dpi in [('Vector',0),('Raster — 300 DPI',300),('Raster — 600 DPI',600)]:self.action(modes,label,lambda dpi=dpi:self.print_document(False,dpi))
-        help_menu=self.menuBar().addMenu('&Help'); self.action(help_menu,'About',lambda:QMessageBox.about(self,'About Envelope Studio','Envelope Studio 0.7.0<br>Icons from <a href="https://www.svgrepo.com">SVG Repo</a>.<br>Individual artwork licenses apply.'))
+        help_menu=self.menuBar().addMenu('&Help'); self.action(help_menu,'About',self.show_about)
         settings=self.menuBar().addMenu('&Settings'); self.action(settings,'Printer profile…',self.edit_profile); self.action(settings,'Envelope size…',self.edit_size)
         appearance=settings.addMenu('Appearance'); self.appearance_group=QActionGroup(self); self.appearance_group.setExclusive(True)
         for label,mode in [('Follow system','system'),('Light','light'),('Dark','dark')]:
             a=QAction(label,self); a.setCheckable(True); a.setChecked(mode==self.settings.value('appearance','system')); a.triggered.connect(lambda checked=False,mode=mode:self.set_appearance(mode)); self.appearance_group.addAction(a); appearance.addAction(a)
+    def show_about(self):
+        app=QApplication.instance()
+        dialog=QDialog(self); dialog.setWindowTitle('About Envelope Studio')
+        layout=QVBoxLayout(dialog)
+        heading=QLabel(f'<h2>Envelope Studio</h2>Version {app.applicationVersion()}'); layout.addWidget(heading)
+        layout.addWidget(QLabel('Envelope Studio is open-source software distributed under the MIT License.'))
+        layout.addWidget(QLabel('<b>Third-party software</b>'))
+        details=QLabel(
+            'This application uses Qt, PySide6 and Shiboken6 under the GNU Lesser General Public License version 3.<br>'
+            f'Python runtime: {platform.python_version()}<br>Qt version: {qVersion()}'
+        )
+        details.setWordWrap(True); layout.addWidget(details)
+        for key,label in (
+            ('application-license','Application license'),
+            ('third-party-notices','Third-party licenses and notices'),
+            ('library-replacement','Library source and replacement information'),
+        ):
+            link=QLabel(f'<a href="{key}">{label}</a>'); link.setOpenExternalLinks(False)
+            link.linkActivated.connect(self.open_about_resource); layout.addWidget(link)
+        artwork=QLabel('Icons from <a href="https://www.svgrepo.com">SVG Repo</a>. Individual artwork licenses apply.')
+        artwork.setOpenExternalLinks(True); layout.addWidget(artwork)
+        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject); buttons.accepted.connect(dialog.accept); layout.addWidget(buttons)
+        dialog.exec()
+    def open_about_resource(self,key):
+        resources={
+            'application-license':'LICENSE',
+            'third-party-notices':'THIRD_PARTY_NOTICES.md',
+            'library-replacement':'LIBRARY_REPLACEMENT.md',
+        }
+        name=resources.get(key)
+        if name is None:
+            QMessageBox.warning(self,'About Envelope Studio','Unknown licensing document.')
+            return
+        path=Path(__file__).resolve().parents[1]/name
+        if not path.is_file() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            QMessageBox.warning(self,'About Envelope Studio',f'Could not open {name}.')
     def shortcut_help(self):
         QMessageBox.information(self,'Keyboard shortcuts','Canvas or object list: Ctrl+C copy, Ctrl+X cut, Ctrl+V paste, Ctrl+Shift+V paste in place, Ctrl+D duplicate, Delete remove, Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo.\n\nCanvas: arrow keys move 0.01 in; Shift+arrow moves 0.1 in. Shift while rotating snaps to 15°. Shift while resizing preserves box proportions. Escape cancels a drag or clears selection. Shift/Ctrl+click toggles selection; drag empty space for marquee. Ctrl+A selects all; Ctrl+G groups; Ctrl+Shift+G ungroups. Hold Alt to bypass snapping while moving.\n\nText fields retain their normal editing keys.')
     def read_profile(self,name=None):
@@ -600,7 +644,7 @@ class MainWindow(QMainWindow):
         paths,_=QFileDialog.getOpenFileNames(self,'Import artwork','','Artwork (*.svg *.png *.jpg *.jpeg)')
         if paths:self.import_paths(paths)
     def import_paths(self,paths,position=None):
-        staged=snapshot(self.doc);added=[];errors=[]
+        staged=snapshot(self.doc);added=[];errors=[];warnings=[]
         for path in paths:
             try:
                 p=Path(path)
@@ -608,13 +652,16 @@ class MainWindow(QMainWindow):
                 meta={'name':p.stem,'provider':'Local import'};data=p.read_bytes()
                 if p.suffix.lower()=='.svg':data=validate_svg(data)
                 key=staged.add_asset(data,p.suffix,meta);aw,ah=Renderer(staged).dimensions(key);scale=90/max(aw,ah)
-                stored=self.library.store(data,p.suffix,meta);self.library_index.used(stored);w,h=aw*scale,ah*scale
+                stored=self.library.store(data,p.suffix,meta)
+                try:self.library_index.used(stored)
+                except Exception as e:warnings.append(f'{p.name}: Imported, but its organization metadata could not be updated: {e}')
+                w,h=aw*scale,ah*scale
                 x,y=position or (45+w/2,100+h/2);offset=len(added)*7.2
                 i=Item(kind='art',name=p.stem,x=max(0,min(staged.width-w,x-w/2+offset)),y=max(0,min(staged.height-h,y-h/2+offset)),w=w,h=h,asset=key)
                 staged.items.append(i);added.append(i.id)
             except Exception as e:errors.append(f'{Path(path).name}: {e}')
         if added:self.doc=staged;self.rebuild(added);self.changed('Import artwork');self.refresh_library()
-        if errors:self.error('\n'.join(errors))
+        if errors or warnings:self.error('\n'.join(errors+warnings))
     def start_job(self,fn,success,failure=None):
         for b in (self.search_btn,self.preview_btn,self.download_btn,self.source,self.style):b.setEnabled(False)
         job=Job(fn); self.jobs.add(job); self.job_callback=success; self.job_failure=failure

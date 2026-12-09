@@ -50,4 +50,26 @@ class CoreTests(unittest.TestCase):
             p=Path(td)/'bad.envlp'
             with zipfile.ZipFile(p,'w') as z:z.writestr('document.json','{"format_version":99}')
             with self.assertRaises(ValueError):Document.load(p)
+    def test_save_rejects_documents_over_load_limit(self):
+        with tempfile.TemporaryDirectory() as td:
+            d=Document.blank();data=b'x'*256;key=d.add_asset(data,'png')
+            d.items.append(Item(kind='art',asset=key))
+            path=Path(td)/'too-large.envlp'
+            with patch('envelope_studio.model.MAX_TOTAL',1000):
+                with self.assertRaisesRegex(ValueError,'too large'):
+                    d.save(path)
+            self.assertFalse(path.exists())
+    def test_duplicate_object_ids_rejected_on_save_and_load(self):
+        with tempfile.TemporaryDirectory() as td:
+            d=Document.blank();d.items[1].id=d.items[0].id
+            path=Path(td)/'duplicate.envlp'
+            with self.assertRaisesRegex(ValueError,'Duplicate or invalid object IDs'):
+                d.save(path)
+            self.assertFalse(path.exists())
+            manifest={'format_version':1,'width':684,'height':297,
+                      'items':[{'id':'same'},{'id':'same'}]}
+            with zipfile.ZipFile(path,'w') as archive:
+                archive.writestr('document.json',json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError,'Duplicate or invalid object IDs'):
+                Document.load(path)
 if __name__=='__main__':unittest.main()
