@@ -125,3 +125,37 @@ class QtTests(unittest.TestCase):
             self.assertEqual(search.call_args_list[1].args,search.call_args_list[2].args)
             w.query.setText('cat');w.search_online();w.thumb_timer.stop();self.assertEqual(w.results.count(),0);self.assertEqual(w.search_session.page,1)
         w.page_timer.stop()
+
+    def test_appearance_render_and_undo(self):
+        from envelope_studio.model import Item
+        from envelope_studio.render import Renderer
+        from PySide6.QtGui import QImage,QPainter,QColor
+        w=self.w;raw=b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#ff0000"/></svg>'
+        key=w.doc.add_asset(raw,'svg');i=Item(kind='art',asset=key,w=10,h=10);w.doc.items.append(i);w.rebuild(i.id);w.changed('Add artwork')
+        def pixel():
+            image=QImage(10,10,QImage.Format.Format_RGB32);image.fill(QColor('white'));p=QPainter(image)
+            try:Renderer(w.doc).draw_item(p,w.selected().model)
+            finally:p.end()
+            return image.pixelColor(5,5)
+        self.assertEqual(pixel().name(),'#ff0000');i.appearance={'colors':{'#ff0000':'#0000ff'}};w.changed('Appearance');self.assertEqual(pixel().name(),'#0000ff')
+        i.appearance={'mode':'gray'};w.changed('Grayscale');g=pixel();self.assertEqual(g.red(),g.green());self.assertEqual(g.green(),g.blue());self.assertTrue(70<=g.red()<=85)
+        w.undo.undo();self.assertEqual(pixel().name(),'#0000ff');self.assertEqual(w.doc.assets[key],raw)
+        w.undo.redo();self.assertEqual(pixel().red(),g.red())
+    def test_batch_pdf(self):
+        from envelope_studio.model import Document
+        from envelope_studio.render import batch_pdf
+        from pathlib import Path
+        import re
+        out=Path(self.tmp.name)/'batch.pdf';d=Document.blank();batch_pdf(out,[d,d]);raw=out.read_bytes()
+        self.assertEqual(len(re.findall(rb'/Type\s*/Page\b',raw)),2)
+        self.assertTrue(re.search(rb'/MediaBox\s*\[\s*0\s+0\s+684(?:\.0+)?\s+297(?:\.0+)?\s*\]',raw))
+        wrong=Document.blank();wrong.width=500
+        with self.assertRaises(ValueError):batch_pdf(out,[d,wrong])
+    def test_appearance_dialog_preview(self):
+        from envelope_studio.model import Item
+        from envelope_studio.effects_dialog import EffectsDialog
+        w=self.w;key=w.doc.add_asset(b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>','svg');i=Item(kind='art',asset=key)
+        dialog=EffectsDialog(w.doc,i,w)
+        try:
+            self.assertIn('red',dialog.swatches);dialog.mode.setCurrentIndex(dialog.mode.findData('threshold'));self.assertTrue(dialog.update_preview());dialog.commit();self.assertEqual(dialog.result_settings,{'mode':'threshold'});self.assertEqual(i.appearance,{})
+        finally:dialog.close()

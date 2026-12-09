@@ -5,6 +5,9 @@ from PySide6.QtGui import QPainter, QPen, QColor, QFont, QFontMetricsF, QImage, 
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtPrintSupport import QPrinter
 from .artwork import validate_svg
+from .art_effects import svg_with_effects, needs_raster, tone_lut
+from collections import OrderedDict
+import json, math
 
 @dataclass
 class Profile:
@@ -20,7 +23,7 @@ class Profile:
 
 class Renderer:
     def __init__(self, doc):
-        self.doc=doc; self.cache={}
+        self.doc=doc; self.cache={}; self.effects_cache=OrderedDict(); self.effects_bytes=0
     def asset(self,key):
         if key not in self.cache:
             data=self.doc.assets[key]
@@ -37,6 +40,42 @@ class Renderer:
         a=self.asset(key)
         s=a.defaultSize() if isinstance(a,QSvgRenderer) else a.size()
         return max(1,s.width()),max(1,s.height())
+    def effective_asset(self,i):
+        original=self.asset(i.asset); settings=i.appearance
+        if not settings:return original
+        key=(i.asset,json.dumps(settings,sort_keys=True),round(i.w,2) if needs_raster(settings) else 0,round(i.h,2) if needs_raster(settings) else 0)
+        if key in self.effects_cache:
+            self.effects_cache.move_to_end(key);return self.effects_cache[key][0]
+        a=original
+        if isinstance(original,QSvgRenderer) and any(k in settings for k in ('colors','fill','stroke','stroke_width','fill_opacity','stroke_opacity')):
+            a=QSvgRenderer(QByteArray(svg_with_effects(self.doc.assets[i.asset],settings)))
+            if not a.isValid():raise ValueError('Qt cannot render the edited SVG.')
+        if needs_raster(settings):
+            aw,ah=self.dimensions(i.asset); scale=min(i.w/aw,i.h/ah)*600/72
+            # Bounded per-object rasterization; preserve the original aspect ratio.
+            scale=min(scale,4096/max(aw,ah),math.sqrt(8_000_000/(aw*ah)))
+            w,h=max(1,round(aw*scale)),max(1,round(ah*scale))
+            image=QImage(w,h,QImage.Format.Format_RGBA8888)
+            if image.isNull():raise ValueError('Cannot allocate artwork image.')
+            image.fill(Qt.GlobalColor.transparent); painter=QPainter(image)
+            try:
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing);painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                if isinstance(a,QSvgRenderer):a.render(painter,QRectF(0,0,w,h))
+                else:painter.drawImage(QRectF(0,0,w,h),a)
+            finally:painter.end()
+            raw=bytearray(image.constBits());lut=tone_lut(settings)
+            if settings.get('mode') in ('gray','threshold'):
+                gray=bytes((299*r+587*g+114*b+500)//1000 for r,g,b in zip(raw[0::4],raw[1::4],raw[2::4])).translate(lut)
+                raw[0::4]=gray;raw[1::4]=gray;raw[2::4]=gray
+            else:
+                for c in range(3):raw[c::4]=bytes(raw[c::4]).translate(lut)
+            image.bits()[:len(raw)]=raw;a=image
+        cost=a.sizeInBytes() if isinstance(a,QImage) else len(self.doc.assets[i.asset])
+        if cost<=64*1024*1024:
+            while self.effects_cache and self.effects_bytes+cost>64*1024*1024:
+                _,(_,old)=self.effects_cache.popitem(last=False);self.effects_bytes-=old
+            self.effects_cache[key]=(a,cost);self.effects_bytes+=cost
+        return a
     def draw_item(self,p,i):
         r=QRectF(0,0,i.w,i.h)
         p.save()
@@ -50,7 +89,8 @@ class Renderer:
                 for line in i.text.split('\n'):
                     p.drawText(QPointF(0,y),line); y+=fm.lineSpacing()
             else:
-                a=self.asset(i.asset); aw,ah=self.dimensions(i.asset)
+                a=self.effective_asset(i); aw,ah=self.dimensions(i.asset)
+                p.setOpacity(p.opacity()*i.appearance.get('opacity',100)/100)
                 scale=min(i.w/aw,i.h/ah); w,h=aw*scale,ah*scale
                 target=QRectF((i.w-w)/2,(i.h-h)/2,w,h)
                 if isinstance(a,QSvgRenderer): a.render(p,target)
@@ -141,7 +181,7 @@ def output(device,doc,profile=None,calibration=False):
     # Preflight assets before opening the print job.
     if not calibration:
         for i in doc.items:
-            if i.kind=='art': renderer.asset(i.asset)
+            if i.kind=='art': renderer.effective_asset(i)
     if isinstance(device,QPrinter): device.setFullPage(True)
     image=None
     if profile.raster:
@@ -165,3 +205,45 @@ def export_pdf(path,doc,profile=None,calibration=False):
     writer=QPdfWriter(str(path)); writer.setResolution(600)
     if not writer.setPageLayout(page_layout(doc)): raise ValueError('PDF page size rejected.')
     output(writer,doc,profile,calibration)
+
+
+def batch_output(device,docs,profile=None):
+    """One job, same-sized envelopes, in supplied order. Preflight all pages."""
+    profile=profile or Profile()
+    if not docs:raise ValueError('No envelopes selected.')
+    for doc in docs:
+        if abs(doc.width-docs[0].width)>0.01 or abs(doc.height-docs[0].height)>0.01:raise ValueError('Batch envelopes must all be the same size.')
+        verify_page(device,doc);renderer=Renderer(doc)
+        for item in doc.items:
+            if item.kind=='art':renderer.effective_asset(item)
+        del renderer
+    if isinstance(device,QPrinter):
+        device.setFullPage(True);device.setCopyCount(1);device.setDuplex(QPrinter.DuplexMode.DuplexNone);device.setPageOrder(QPrinter.PageOrder.FirstPageFirst)
+    p=QPainter()
+    if not p.begin(device):raise RuntimeError('Could not start output device.')
+    try:
+        for n,doc in enumerate(docs):
+            renderer=Renderer(doc)
+            if n and not device.newPage():raise RuntimeError(f'Could not start envelope {n+1}. Earlier pages may have been submitted.')
+            p.save()
+            try:
+                p.scale(device.logicalDpiX()/72,device.logicalDpiY()/72)
+                if profile.raster:
+                    scale=profile.raster/72;image=QImage(round(doc.width*scale),round(doc.height*scale),QImage.Format.Format_RGB32)
+                    if image.isNull():raise ValueError('Cannot allocate raster image.')
+                    image.fill(QColor('white'));rp=QPainter(image)
+                    try:rp.scale(scale,scale);renderer.draw(rp,profile)
+                    finally:rp.end()
+                    p.drawImage(QRectF(0,0,doc.width,doc.height),image)
+                else:renderer.draw(p,profile)
+            finally:p.restore()
+            del renderer
+    finally:
+        if not p.end():raise RuntimeError('Output device reported an error.')
+
+def batch_pdf(path,docs):
+    if not docs:raise ValueError('No envelopes selected.')
+    if any(abs(d.width-docs[0].width)>.01 or abs(d.height-docs[0].height)>.01 for d in docs):raise ValueError('Batch envelopes must all be the same size.')
+    writer=QPdfWriter(str(path));writer.setResolution(600)
+    if not writer.setPageLayout(page_layout(docs[0])):raise ValueError('PDF page size rejected.')
+    batch_output(writer,docs)

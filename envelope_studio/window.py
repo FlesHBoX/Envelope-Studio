@@ -4,7 +4,7 @@ import copy, json, uuid
 from PySide6.QtCore import Qt, QRectF, QPointF, QSettings, QStandardPaths, QObject, Signal, Slot, QRunnable, QThreadPool, QUrl, QTimer, QByteArray, QSize, QMimeData
 from PySide6.QtGui import QAction, QColor, QPen, QBrush, QTransform, QPainter, QDesktopServices, QPixmap, QIcon, QFont, QPageLayout, QUndoStack, QActionGroup, QKeySequence, QCursor, QPainterPath
 from PySide6.QtWidgets import (QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QGraphicsView,QGraphicsScene,QGraphicsItem,QGraphicsRectItem,QFileDialog,QMessageBox,QInputDialog,QDialog,QDialogButtonBox,QDoubleSpinBox,QSpinBox,QComboBox,QCheckBox,QLineEdit,QPlainTextEdit,QLabel,QPushButton,QListWidget,QListWidgetItem,QSplitter,QTabWidget,QAbstractItemView,QApplication,QFontComboBox,QListView,QSlider)
-from PySide6.QtPrintSupport import QPrinter,QPrinterInfo,QPrintDialog
+from PySide6.QtPrintSupport import QPrinter,QPrinterInfo,QPrintDialog,QAbstractPrintDialog
 from .model import Document, Item, PT, MAX_ASSET
 from .artwork import Library, IconifyProvider, SVGRepoProvider, PreviewCache, validate_svg, SearchSession
 from .render import Renderer, Profile, configure_printer, output, export_pdf, verify_page
@@ -14,6 +14,10 @@ from . import composition as comp
 from .editing import MULTI_MIME, selection_encode, selection_decode
 from .appearance import apply_theme
 from .recent import recent_add, recent_read, existing_folder
+from .library_tools import LibraryIndex,tags_from_text
+from .effects_dialog import EffectsDialog
+from .workflow import TemplateDialog,BatchDialog
+from .render import batch_output,batch_pdf
 
 class ArtItem(QGraphicsItem):
     def __init__(self, model, renderer, changed):
@@ -215,7 +219,7 @@ class MainWindow(QMainWindow):
         super().__init__(); self.resize(1280,680)
         self.settings=QSettings(); self.doc=Document.blank(); self.path=None; self.dirty=False; self.loading=False
         root=Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
-        self.template_dir=root/'templates'; self.template_dir.mkdir(parents=True,exist_ok=True); self.library=Library(root/'artwork'); self.providers={p.name:p for p in (SVGRepoProvider(),IconifyProvider())}; self.jobs=set(); self.guide_items=[]; self.cache=PreviewCache()
+        self.template_dir=root/'templates'; self.template_dir.mkdir(parents=True,exist_ok=True); self.library=Library(root/'artwork'); self.library_index=LibraryIndex(root/'library-index.json'); self.providers={p.name:p for p in (SVGRepoProvider(),IconifyProvider())}; self.jobs=set(); self.guide_items=[]; self.cache=PreviewCache()
         self.thumb_cache=PreviewCache(32*1024*1024); self.thumb_queue=[]; self.thumb_job=None; self.thumb_key=None; self.thumb_failures=set(); self.thumb_timer=QTimer(self); self.thumb_timer.setSingleShot(True); self.thumb_timer.timeout.connect(self.next_thumbnail)
         self.thumb_pool=QThreadPool(self); self.thumb_pool.setMaxThreadCount(1)
         self.search_session=None; self.page_error=False; self.appending_results=False; self.page_timer=QTimer(self); self.page_timer.setSingleShot(True); self.page_timer.timeout.connect(self.maybe_load_more)
@@ -234,7 +238,10 @@ class MainWindow(QMainWindow):
         left=QWidget(); ll=QVBoxLayout(left); ll.addWidget(QLabel('ARTWORK LIBRARY'))
         self.tabs=QTabWidget(); ll.addWidget(self.tabs)
         local=QWidget(); l=QVBoxLayout(local); self.local_filter=QLineEdit(); self.local_filter.setPlaceholderText('Filter local artwork'); l.addWidget(self.local_filter); self.local_filter.textChanged.connect(self.refresh_library)
+        filters=QHBoxLayout();l.addLayout(filters);self.local_category=QComboBox();self.local_category.addItem('All categories','');filters.addWidget(self.local_category,1);self.local_sort=QComboBox();self.local_sort.addItems(['Name','Recently used','Favorites first']);filters.addWidget(self.local_sort,1);self.local_favorites=QCheckBox('Favorites only');l.addWidget(self.local_favorites)
+        self.local_category.currentIndexChanged.connect(self.refresh_library);self.local_sort.currentIndexChanged.connect(self.refresh_library);self.local_favorites.toggled.connect(self.refresh_library)
         self.local_list=QListWidget(); self.configure_grid(self.local_list); l.addWidget(self.local_list); self.local_list.itemDoubleClicked.connect(lambda _:self.add_local())
+        organize=QHBoxLayout();l.addLayout(organize);self.button('Favorite / unfavorite',self.toggle_favorite,organize);self.button('Tags / category…',self.edit_library_tags,organize)
         self.button('Add selected to envelope',self.add_local,l); self.button('Import SVG / PNG / JPEG',self.import_art,l); self.button('Open library folder',lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.library.path))),l)
         self.tabs.addTab(local,'Local')
         online=QWidget(); o=QVBoxLayout(online); self.query=QLineEdit(); self.query.setPlaceholderText('Try snake, cat, flower...'); o.addWidget(self.query)
@@ -272,13 +279,14 @@ class MainWindow(QMainWindow):
         for x in (self.lock,self.fx,self.fy,self.keep): f.addRow(x)
         self.name.editingFinished.connect(self.apply_properties); self.font.currentFontChanged.connect(self.apply_properties); self.text.textChanged.connect(self.apply_properties)
         for x in (self.lock,self.fx,self.fy): x.toggled.connect(self.apply_properties)
+        self.effects_button=self.button('Artwork appearance…',self.edit_art_effects,r);self.effects_button.setEnabled(False)
         split.addWidget(right); split.setSizes([320,660,300]); split.setStretchFactor(1,1)
     def action(self,menu,name,fn,shortcut=None):
         a=QAction(name,self); a.triggered.connect(lambda checked=False:fn()); menu.addAction(a)
         if shortcut:a.setShortcut(shortcut)
         return a
     def build_menu(self):
-        file=self.menuBar().addMenu('&File'); self.action(file,'New',self.new,'Ctrl+N'); self.action(file,'Open…',self.open_dialog,'Ctrl+O');self.action(file,'New from template…',self.new_from_template);self.action(file,'Save as template…',self.save_template); self.recent_menu=file.addMenu('Recent files'); self.refresh_recent(); self.action(file,'Save',self.save,'Ctrl+S'); self.action(file,'Save as…',lambda:self.save(True),'Ctrl+Shift+S'); file.addSeparator(); self.action(file,'Print…',lambda:self.print_document(False),'Ctrl+P'); self.action(file,'Export PDF…',lambda:self.pdf(False)); self.action(file,'Print calibration…',lambda:self.print_document(True)); self.action(file,'Export calibration PDF…',lambda:self.pdf(True)); file.addSeparator(); self.action(file,'Exit',self.close)
+        file=self.menuBar().addMenu('&File'); self.action(file,'New',self.new,'Ctrl+N'); self.action(file,'Open…',self.open_dialog,'Ctrl+O');self.action(file,'New from template…',self.new_from_template);self.action(file,'Save as template…',self.save_template); self.recent_menu=file.addMenu('Recent files'); self.refresh_recent(); self.action(file,'Save',self.save,'Ctrl+S'); self.action(file,'Save as…',lambda:self.save(True),'Ctrl+Shift+S'); file.addSeparator(); self.action(file,'Print…',lambda:self.print_document(False),'Ctrl+P'); self.action(file,'Export PDF…',lambda:self.pdf(False)); self.action(file,'Batch envelopes…',self.batch_envelopes); self.action(file,'Print calibration…',lambda:self.print_document(True)); self.action(file,'Export calibration PDF…',lambda:self.pdf(True)); file.addSeparator(); self.action(file,'Exit',self.close)
         edit=self.menuBar().addMenu('&Edit'); edit.addAction(self.undo.createUndoAction(self,'Undo')); edit.addAction(self.undo.createRedoAction(self,'Redo')); edit.addSeparator()
         self.action(edit,'Copy selection',self.copy_object); self.action(edit,'Cut selection',self.cut_object); self.action(edit,'Paste selection',self.paste_object); self.action(edit,'Paste in place',lambda:self.paste_object(True)); self.action(edit,'Duplicate selection',self.duplicate); self.action(edit,'Delete selection',self.delete); edit.addSeparator(); self.action(edit,'Keyboard shortcuts…',self.shortcut_help)
         # Scope document shortcuts to canvas/layers; text and numeric widgets retain native editing.
@@ -292,7 +300,7 @@ class MainWindow(QMainWindow):
         self.action(compose,'Distribute horizontally (equal gaps)',lambda:self.distribute_selection(0));self.action(compose,'Distribute vertically (equal gaps)',lambda:self.distribute_selection(1));self.action(compose,'Grid and snapping…',self.edit_snapping)
         modes=file.addMenu('Print with rendering mode');
         for label,dpi in [('Vector',0),('Raster — 300 DPI',300),('Raster — 600 DPI',600)]:self.action(modes,label,lambda dpi=dpi:self.print_document(False,dpi))
-        help_menu=self.menuBar().addMenu('&Help'); self.action(help_menu,'About',lambda:QMessageBox.about(self,'About Envelope Studio','Envelope Studio 0.5.1<br>Icons from <a href="https://www.svgrepo.com">SVG Repo</a>.<br>Individual artwork licenses apply.'))
+        help_menu=self.menuBar().addMenu('&Help'); self.action(help_menu,'About',lambda:QMessageBox.about(self,'About Envelope Studio','Envelope Studio 0.7.0<br>Icons from <a href="https://www.svgrepo.com">SVG Repo</a>.<br>Individual artwork licenses apply.'))
         settings=self.menuBar().addMenu('&Settings'); self.action(settings,'Printer profile…',self.edit_profile); self.action(settings,'Envelope size…',self.edit_size)
         appearance=settings.addMenu('Appearance'); self.appearance_group=QActionGroup(self); self.appearance_group.setExclusive(True)
         for label,mode in [('Follow system','system'),('Light','light'),('Dark','dark')]:
@@ -358,7 +366,7 @@ class MainWindow(QMainWindow):
             else:return
             renderer=Renderer(staged)
             for i in items:
-                if i.kind=='art':renderer.asset(i.asset)
+                if i.kind=='art':renderer.effective_asset(i)
             if not in_place:comp.translate(items,*comp.paste_delta(items,self.doc.items,self.doc.width,self.doc.height))
             staged.items.extend(items);self.doc=staged;self.rebuild([i.id for i in items]);self.changed('Paste selection');self.statusBar().showMessage(f'Pasted {len(items)} object(s) — selected',4000)
         except Exception as e:self.error(e)
@@ -482,7 +490,7 @@ class MainWindow(QMainWindow):
         if self.loading:return
         self.loading=True; ids=self.selected_ids();g=self.selected() if len(ids)==1 else None
         if self.doc==self.baseline:self.baseline_selection=ids
-        self.props.setEnabled(bool(g)); self.selection_label.setText(f'{len(ids)} objects selected' if len(ids)>1 else ('1 object selected' if ids else 'No selection'))
+        self.effects_button.setEnabled(bool(g and g.model.kind=='art'));self.props.setEnabled(bool(g)); self.selection_label.setText(f'{len(ids)} objects selected' if len(ids)>1 else ('1 object selected' if ids else 'No selection'))
         for n in range(self.layers.count()):
             row=self.layers.item(n);key=row.data(Qt.ItemDataRole.UserRole);row.setSelected(key in ids)
             if key in self.graphics:row.setText(self.layer_label(self.graphics[key].model))
@@ -529,19 +537,45 @@ class MainWindow(QMainWindow):
             m=n+direction
             if seq[n].id in ids and seq[m].id not in ids:seq[n],seq[m]=seq[m],seq[n]
         self.rebuild(ids);self.changed('Reorder selection')
+    def edit_art_effects(self):
+        g=self.selected()
+        if not g or len(self.selected_ids())!=1 or g.model.kind!='art':return
+        try:
+            dialog=EffectsDialog(self.doc,g.model,self)
+            if dialog.exec()==QDialog.DialogCode.Accepted:
+                g.model.appearance=dialog.result_settings;g.update();self.changed('Edit artwork appearance')
+        except Exception as e:self.error(e)
     def refresh_library(self,*_):
-        self.local_list.clear(); q=self.local_filter.text().lower()
-        for path,meta in self.library.entries():
-            name=meta.get('name',path.stem)
-            if q and q not in (name+' '+meta.get('collection','')).lower():continue
-            row=QListWidgetItem(name); row.setData(Qt.ItemDataRole.UserRole,(str(path),meta)); row.setToolTip(str(meta.get('license',{}).get('title','User imported')))
+        if not hasattr(self,'local_list'):return
+        current=self.local_list.currentItem();selected=current.data(Qt.ItemDataRole.UserRole)[0] if current else None
+        self.local_list.clear();entries=list(self.library.entries());category=self.local_category.currentData() or ''
+        categories=sorted({self.library_index.get(p).get('category','') for p,_ in entries}-{''},key=str.casefold)
+        self.local_category.blockSignals(True);self.local_category.clear();self.local_category.addItem('All categories','')
+        for c in categories:self.local_category.addItem(c,c)
+        self.local_category.setCurrentIndex(max(0,self.local_category.findData(category)));self.local_category.blockSignals(False)
+        for path,meta,info in self.library_index.filtered(entries,self.local_filter.text(),self.local_category.currentData(),self.local_favorites.isChecked(),('name','recent','favorites')[self.local_sort.currentIndex()]):
+            name=meta.get('name',path.stem);row=QListWidgetItem(('★ ' if info.get('favorite') else '')+name);row.setData(Qt.ItemDataRole.UserRole,(str(path),meta));row.setToolTip(str(meta.get('license',{}).get('title','User imported'))+'\n'+info.get('category','')+' • '+', '.join(info.get('tags',[])))
             try:row.setIcon(QIcon(self.preview_pixmap(path.read_bytes())))
             except (ValueError,OSError):pass
             self.add_tile(self.local_list,row)
+            if selected==str(path):self.local_list.setCurrentItem(row)
+    def toggle_favorite(self):
+        row=self.local_list.currentItem()
+        if row:
+            path,_=row.data(Qt.ItemDataRole.UserRole)
+            try:self.library_index.update(path,favorite=not self.library_index.get(path).get('favorite',False));self.refresh_library()
+            except Exception as e:self.error(e)
+    def edit_library_tags(self):
+        row=self.local_list.currentItem()
+        if not row:return
+        path,_=row.data(Qt.ItemDataRole.UserRole);info=self.library_index.get(path);dialog=QDialog(self);dialog.setWindowTitle('Organize artwork');form=QFormLayout(dialog);category=QLineEdit(info.get('category',''));tags=QLineEdit(', '.join(info.get('tags',[])));form.addRow('Category',category);form.addRow('Tags (comma separated)',tags);buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel);form.addRow(buttons);buttons.accepted.connect(dialog.accept);buttons.rejected.connect(dialog.reject)
+        if dialog.exec()==QDialog.DialogCode.Accepted:
+            try:self.library_index.update(path,category=category.text().strip(),tags=tags_from_text(tags.text()));self.refresh_library()
+            except Exception as e:self.error(e)
     def add_asset(self,path,meta):
         path=Path(path); data=path.read_bytes(); staged=snapshot(self.doc); key=staged.add_asset(data,path.suffix,meta); aw,ah=Renderer(staged).dimensions(key)
         self.doc.assets[key]=staged.assets[key]; self.doc.metadata[key]=staged.metadata.get(key,{})
-        scale=90/max(aw,ah); i=Item(kind='art',name=meta.get('name',path.stem),x=45,y=100,w=aw*scale,h=ah*scale,asset=key); self.doc.items.append(i); self.rebuild(i.id); self.changed("Add artwork")
+        scale=90/max(aw,ah); i=Item(kind='art',name=meta.get('name',path.stem),x=45,y=100,w=aw*scale,h=ah*scale,asset=key); self.doc.items.append(i); self.rebuild(i.id); self.changed("Add artwork"); self.library_index.used(path); self.refresh_library()
     def add_local(self):
         row=self.local_list.currentItem()
         if row:
@@ -559,7 +593,7 @@ class MainWindow(QMainWindow):
                 meta={'name':p.stem,'provider':'Local import'};data=p.read_bytes()
                 if p.suffix.lower()=='.svg':data=validate_svg(data)
                 key=staged.add_asset(data,p.suffix,meta);aw,ah=Renderer(staged).dimensions(key);scale=90/max(aw,ah)
-                self.library.store(data,p.suffix,meta);w,h=aw*scale,ah*scale
+                stored=self.library.store(data,p.suffix,meta);self.library_index.used(stored);w,h=aw*scale,ah*scale
                 x,y=position or (45+w/2,100+h/2);offset=len(added)*7.2
                 i=Item(kind='art',name=p.stem,x=max(0,min(staged.width-w,x-w/2+offset)),y=max(0,min(staged.height-h,y-h/2+offset)),w=w,h=h,asset=key)
                 staged.items.append(i);added.append(i.id)
@@ -787,14 +821,14 @@ class MainWindow(QMainWindow):
         except Exception as e:self.error(e)
     def new_from_template(self):
         if self.jobs:self.error('Finish the artwork request before changing documents.');return
-        path,_=QFileDialog.getOpenFileName(self,'New from template',str(self.template_dir),'Envelope Studio template (*.envlpt *.envlp)')
-        if path:self.load_template(path)
+        dialog=TemplateDialog(self.template_dir,self)
+        if dialog.exec()==QDialog.DialogCode.Accepted:self.load_template(dialog.path)
     def load_template(self,path):
         if not self.confirm_discard():return
         try:
             d=Document.load(path);renderer=Renderer(d)
             for i in d.items:
-                if i.kind=='art':renderer.asset(i.asset)
+                if i.kind=='art':renderer.effective_asset(i)
             self.doc=d;self.path=None;self.rebuild();self.reset_history();self.undo.resetClean();self.history_clean_changed(False);self.update_title()
         except Exception as e:self.error(e)
     def design_folder(self):
@@ -829,7 +863,7 @@ class MainWindow(QMainWindow):
         try:
             d=Document.load(path); renderer=Renderer(d)
             for i in d.items:
-                if i.kind=='art':renderer.asset(i.asset)
+                if i.kind=='art':renderer.effective_asset(i)
             self.doc=d; self.path=str(Path(path).absolute()); self.dirty=False; self.rebuild(); self.reset_history(); self.update_title(); self.remember_document(self.path)
         except Exception as e:self.error(e)
     def save(self,as_new=False):
@@ -912,4 +946,28 @@ class MainWindow(QMainWindow):
         if not path:return
         if not path.lower().endswith('.pdf'):path+='.pdf'
         try:export_pdf(path,self.doc,Profile(),calibration);self.settings.setValue('last_pdf_folder',str(Path(path).absolute().parent));self.statusBar().showMessage('PDF exported at actual design size; printer corrections not applied.')
+        except Exception as e:self.error(e)
+
+    def batch_envelopes(self):
+        dialog=BatchDialog(self.design_folder(),self)
+        if dialog.exec()!=QDialog.DialogCode.Accepted:return
+        try:
+            docs=[Document.load(path) for path in dialog.paths];first=docs[0]
+            if any(abs(d.width-first.width)>.01 or abs(d.height-first.height)>.01 for d in docs):raise ValueError('All batch envelopes must have the same physical dimensions.')
+            if dialog.mode=='pdf':
+                folder=existing_folder(self.settings.value('last_pdf_folder',''),self.design_folder());path,_=QFileDialog.getSaveFileName(self,'Export batch PDF',str(Path(folder)/'envelopes.pdf'),'PDF (*.pdf)')
+                if not path:return
+                if not path.lower().endswith('.pdf'):path+='.pdf'
+                batch_pdf(path,docs);self.settings.setValue('last_pdf_folder',str(Path(path).absolute().parent))
+            else:
+                if not QPrinterInfo.availablePrinterNames():raise ValueError('No printers are installed.')
+                printer=QPrinter(QPrinter.PrinterMode.HighResolution);name=self.settings.value('printer_name','')
+                if name in QPrinterInfo.availablePrinterNames():printer.setPrinterName(name)
+                configure_printer(printer,first);print_dialog=QPrintDialog(printer,self)
+                print_dialog.setOption(QAbstractPrintDialog.PrintDialogOption.PrintPageRange,False);print_dialog.setOption(QAbstractPrintDialog.PrintDialogOption.PrintSelection,False);print_dialog.setOption(QAbstractPrintDialog.PrintDialogOption.PrintCurrentPage,False)
+                if print_dialog.exec()!=QDialog.DialogCode.Accepted:return
+                profile=self.read_profile(printer.printerName());note=profile.loading_note or 'Load the envelopes in your printer.'
+                if QMessageBox.question(self,'Batch printing',note+f'\n\nPrint {len(docs)} envelopes in the listed order (one copy per row)?')!=QMessageBox.StandardButton.Yes:return
+                batch_output(printer,docs,profile)
+            self.statusBar().showMessage(f'Batch output completed: {len(docs)} envelopes.',5000)
         except Exception as e:self.error(e)

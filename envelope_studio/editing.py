@@ -15,6 +15,7 @@ def snapshot(doc):
 
 def clipboard_encode(doc, item):
     row=asdict(item); row.pop('group',None)
+    if not item.appearance:row.pop('appearance',None)
     result = {'version': 1, 'item': row}
     if item.kind == 'art':
         result['data'] = base64.b64encode(doc.assets[item.asset]).decode('ascii')
@@ -28,6 +29,8 @@ def clipboard_decode(data, doc):
     payload = json.loads(data)
     if payload.get('version') != 1: raise ValueError('Unsupported clipboard format.')
     item = Item(**payload['item'])
+    from .art_effects import normalized
+    item.appearance=normalized(item.appearance)
     if item.kind not in ('art', 'text') or not all(isinstance(v, (int,float)) and math.isfinite(v) and abs(v) <= 100000 for v in (item.x,item.y,item.w,item.h,item.rotation,item.font_size)) or min(item.w,item.h,item.font_size)<=0:
         raise ValueError('Invalid clipboard object.')
     if item.kind == 'art':

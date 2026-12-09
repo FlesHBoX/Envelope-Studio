@@ -9,6 +9,8 @@ function Set-DefaultValue($path, $value) {
 }
 Set-DefaultValue "$classes\$prog" 'Envelope Studio document'
 Set-DefaultValue "$classes\$prog\DefaultIcon" ('"' + $Exe + '",0')
+$docIcon = Join-Path (Split-Path $Exe) '_internal\resources\document.ico'
+if (Test-Path $docIcon) { Set-DefaultValue "$classes\$prog\DefaultIcon" ('"' + $docIcon + '",0') }
 Set-DefaultValue "$classes\$prog\shell\open\command" ('"' + $Exe + '" "%1"')
 # Register Open With without overwriting an existing default association.
 $key = "$classes\.envlp\OpenWithProgids"
