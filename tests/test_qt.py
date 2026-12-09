@@ -159,3 +159,30 @@ class QtTests(unittest.TestCase):
         try:
             self.assertIn('red',dialog.swatches);dialog.mode.setCurrentIndex(dialog.mode.findData('threshold'));self.assertTrue(dialog.update_preview());dialog.commit();self.assertEqual(dialog.result_settings,{'mode':'threshold'});self.assertEqual(i.appearance,{})
         finally:dialog.close()
+
+    def test_library_sort_persistence_071(self):
+        w=self.w;w.local_sort.setCurrentText('Recently used');w.local_favorites.setChecked(True);w.settings.sync()
+        restored=MainWindow()
+        try:
+            self.assertEqual(restored.local_sort.currentText(),'Recently used')
+            self.assertTrue(restored.local_favorites.isChecked())
+            self.assertEqual(restored.local_category.currentData(),'')
+            self.assertEqual(restored.local_tag.currentData(),'')
+        finally:
+            restored.local_sort.setCurrentText('Name');restored.local_favorites.setChecked(False);restored.close()
+            w.local_sort.setCurrentText('Name');w.local_favorites.setChecked(False)
+
+    def test_print_command_cancel_071(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QDialog
+        from envelope_studio.print_command import print_saved_file
+        path=Path(self.tmp.name)/'print test.envlp';self.w.doc.save(path)
+        with patch('envelope_studio.print_command.QPrinterInfo.availablePrinterNames',return_value=['Test']), \
+             patch('envelope_studio.print_command.QPrinter'), \
+             patch('envelope_studio.print_command.configure_printer'), \
+             patch('envelope_studio.print_command.QPrintDialog') as dialog, \
+             patch('envelope_studio.print_command.output') as output:
+            dialog.return_value.exec.return_value=QDialog.DialogCode.Rejected
+            self.assertEqual(print_saved_file(path,self.w.settings),0)
+            output.assert_not_called()

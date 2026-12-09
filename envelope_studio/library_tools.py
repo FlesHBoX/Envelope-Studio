@@ -15,12 +15,13 @@ class LibraryIndex:
         key=Path(path).name;self.data[key]={**self.get(path),**changes}
         tmp=self.path.with_suffix('.tmp');tmp.write_text(json.dumps(self.data,indent=2),encoding='utf-8');os.replace(tmp,self.path)
     def used(self,path):self.update(path,last_used=time.time())
-    def filtered(self,entries,query='',category='',favorites=False,sort='name'):
+    def filtered(self,entries,query='',category='',favorites=False,sort='name',tag=''):
         rows=[]
         for path,meta in entries:
             info=self.get(path);name=str(meta.get('name',path.stem));cat=info.get('category','');tags=info.get('tags',[])
             if favorites and not info.get('favorite'):continue
             if category and cat!=category:continue
+            if tag and not any(t.casefold()==tag.casefold() for t in tags):continue
             if query.casefold() not in ' '.join([name,str(meta.get('collection','')),cat,*tags]).casefold():continue
             rows.append((path,meta,info))
         rows.sort(key=lambda row:(row[1].get('name',row[0].stem).casefold(),row[0].name))

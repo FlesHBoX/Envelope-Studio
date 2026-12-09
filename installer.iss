@@ -2,12 +2,12 @@
 [Setup]
 AppId=EnvelopeStudio
 AppName=Envelope Studio
-AppVersion=0.7.0
+AppVersion=0.7.1
 DefaultDirName={localappdata}\Programs\Envelope Studio
 DefaultGroupName=Envelope Studio
 PrivilegesRequired=lowest
 OutputDir=dist
-OutputBaseFilename=EnvelopeStudio-0.7.0-Setup
+OutputBaseFilename=EnvelopeStudio-0.7.1-Setup
 SetupIconFile=resources\app.ico
 UninstallDisplayIcon={app}\EnvelopeStudio.exe
 Compression=lzma2
@@ -32,6 +32,9 @@ Root: HKCU; Subkey: "Software\Classes\.envlp\OpenWithProgids"; ValueType: string
 Root: HKCU; Subkey: "Software\Classes\EnvelopeStudio.Document"; ValueType: string; ValueData: "Envelope Studio document"; Flags: uninsdeletekey; Tasks: associate
 Root: HKCU; Subkey: "Software\Classes\EnvelopeStudio.Document\DefaultIcon"; ValueType: string; ValueData: "{app}\document.ico"; Tasks: associate
 Root: HKCU; Subkey: "Software\Classes\EnvelopeStudio.Document\shell\open\command"; ValueType: string; ValueData: """{app}\EnvelopeStudio.exe"" ""%1"""; Tasks: associate
+Root: HKCU; Subkey: "Software\Classes\EnvelopeStudio.Document\shell"; ValueType: string; ValueData: "open"; Tasks: associate
+Root: HKCU; Subkey: "Software\Classes\EnvelopeStudio.Document\shell\print"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Single"; Tasks: associate
+Root: HKCU; Subkey: "Software\Classes\EnvelopeStudio.Document\shell\print\command"; ValueType: string; ValueData: """{app}\EnvelopeStudio.exe"" --print ""%1"""; Tasks: associate
 Root: HKCU; Subkey: "Software\Classes\.envlpt\OpenWithProgids"; ValueType: string; ValueName: "EnvelopeStudio.Template"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associate
 Root: HKCU; Subkey: "Software\Classes\EnvelopeStudio.Template"; ValueType: string; ValueData: "Envelope Studio template"; Flags: uninsdeletekey; Tasks: associate
 Root: HKCU; Subkey: "Software\Classes\EnvelopeStudio.Template\DefaultIcon"; ValueType: string; ValueData: "{app}\document.ico"; Tasks: associate

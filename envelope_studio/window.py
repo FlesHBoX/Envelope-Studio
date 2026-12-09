@@ -18,6 +18,8 @@ from .library_tools import LibraryIndex,tags_from_text
 from .effects_dialog import EffectsDialog
 from .workflow import TemplateDialog,BatchDialog
 from .render import batch_output,batch_pdf
+from .paper_sizes import ENVELOPE_SIZES,match_size
+from .print_command import read_profile
 
 class ArtItem(QGraphicsItem):
     def __init__(self, model, renderer, changed):
@@ -237,9 +239,12 @@ class MainWindow(QMainWindow):
         split=self.splitter=QSplitter(); self.setCentralWidget(split)
         left=QWidget(); ll=QVBoxLayout(left); ll.addWidget(QLabel('ARTWORK LIBRARY'))
         self.tabs=QTabWidget(); ll.addWidget(self.tabs)
-        local=QWidget(); l=QVBoxLayout(local); self.local_filter=QLineEdit(); self.local_filter.setPlaceholderText('Filter local artwork'); l.addWidget(self.local_filter); self.local_filter.textChanged.connect(self.refresh_library)
+        local=QWidget(); l=QVBoxLayout(local); self.local_filter=QLineEdit(); self.local_filter.setPlaceholderText('Search names, categories and tags'); l.addWidget(self.local_filter); self.local_filter.textChanged.connect(self.refresh_library)
         filters=QHBoxLayout();l.addLayout(filters);self.local_category=QComboBox();self.local_category.addItem('All categories','');filters.addWidget(self.local_category,1);self.local_sort=QComboBox();self.local_sort.addItems(['Name','Recently used','Favorites first']);filters.addWidget(self.local_sort,1);self.local_favorites=QCheckBox('Favorites only');l.addWidget(self.local_favorites)
-        self.local_category.currentIndexChanged.connect(self.refresh_library);self.local_sort.currentIndexChanged.connect(self.refresh_library);self.local_favorites.toggled.connect(self.refresh_library)
+        self.local_tag=QComboBox();self.local_tag.addItem('All tags','');l.addWidget(self.local_tag)
+        sort=self.settings.value('library/sort','Name');self.local_sort.setCurrentIndex(max(0,self.local_sort.findText(sort)));self.local_favorites.setChecked(self.settings.value('library/favorites_only',False,type=bool))
+        self.local_category.currentIndexChanged.connect(self.refresh_library);self.local_sort.currentIndexChanged.connect(self.refresh_library);self.local_favorites.toggled.connect(self.refresh_library);self.local_tag.currentIndexChanged.connect(self.refresh_library)
+        self.local_sort.currentTextChanged.connect(lambda value:self.settings.setValue('library/sort',value));self.local_favorites.toggled.connect(lambda value:self.settings.setValue('library/favorites_only',value))
         self.local_list=QListWidget(); self.configure_grid(self.local_list); l.addWidget(self.local_list); self.local_list.itemDoubleClicked.connect(lambda _:self.add_local())
         organize=QHBoxLayout();l.addLayout(organize);self.button('Favorite / unfavorite',self.toggle_favorite,organize);self.button('Tags / category…',self.edit_library_tags,organize)
         self.button('Add selected to envelope',self.add_local,l); self.button('Import SVG / PNG / JPEG',self.import_art,l); self.button('Open library folder',lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.library.path))),l)
@@ -308,9 +313,7 @@ class MainWindow(QMainWindow):
     def shortcut_help(self):
         QMessageBox.information(self,'Keyboard shortcuts','Canvas or object list: Ctrl+C copy, Ctrl+X cut, Ctrl+V paste, Ctrl+Shift+V paste in place, Ctrl+D duplicate, Delete remove, Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo.\n\nCanvas: arrow keys move 0.01 in; Shift+arrow moves 0.1 in. Shift while rotating snaps to 15°. Shift while resizing preserves box proportions. Escape cancels a drag or clears selection. Shift/Ctrl+click toggles selection; drag empty space for marquee. Ctrl+A selects all; Ctrl+G groups; Ctrl+Shift+G ungroups. Hold Alt to bypass snapping while moving.\n\nText fields retain their normal editing keys.')
     def read_profile(self,name=None):
-        name=name or self.settings.value('printer_name','')
-        try:return Profile(**json.loads(self.settings.value('profiles/'+str(name),'{}')))
-        except (ValueError,TypeError):return Profile()
+        return read_profile(self.settings,name)
     def update_title(self): self.setWindowTitle(f'{Path(self.path).name if self.path else "Untitled"}{" *" if self.dirty else ""} — Envelope Studio')
     def selected_id(self):
         g=self.selected(); return g.model.id if g else None
@@ -553,7 +556,12 @@ class MainWindow(QMainWindow):
         self.local_category.blockSignals(True);self.local_category.clear();self.local_category.addItem('All categories','')
         for c in categories:self.local_category.addItem(c,c)
         self.local_category.setCurrentIndex(max(0,self.local_category.findData(category)));self.local_category.blockSignals(False)
-        for path,meta,info in self.library_index.filtered(entries,self.local_filter.text(),self.local_category.currentData(),self.local_favorites.isChecked(),('name','recent','favorites')[self.local_sort.currentIndex()]):
+        tag=self.local_tag.currentData() or ''
+        tags=sorted({t for p,_ in entries for t in self.library_index.get(p).get('tags',[])},key=str.casefold)
+        self.local_tag.blockSignals(True);self.local_tag.clear();self.local_tag.addItem('All tags','')
+        for t in tags:self.local_tag.addItem(t,t)
+        self.local_tag.setCurrentIndex(max(0,self.local_tag.findData(tag)));self.local_tag.blockSignals(False)
+        for path,meta,info in self.library_index.filtered(entries,self.local_filter.text(),self.local_category.currentData(),self.local_favorites.isChecked(),('name','recent','favorites')[self.local_sort.currentIndex()],tag=self.local_tag.currentData()):
             name=meta.get('name',path.stem);row=QListWidgetItem(('★ ' if info.get('favorite') else '')+name);row.setData(Qt.ItemDataRole.UserRole,(str(path),meta));row.setToolTip(str(meta.get('license',{}).get('title','User imported'))+'\n'+info.get('category','')+' • '+', '.join(info.get('tags',[])))
             try:row.setIcon(QIcon(self.preview_pixmap(path.read_bytes())))
             except (ValueError,OSError):pass
@@ -894,11 +902,29 @@ class MainWindow(QMainWindow):
             self.save_window_layout(); event.accept()
         else:event.ignore()
     def edit_size(self):
-        dialog=QDialog(self); dialog.setWindowTitle('Envelope size'); form=QFormLayout(dialog); spins=[]
+        dialog=QDialog(self);dialog.setWindowTitle('Envelope size');form=QFormLayout(dialog);spins=[]
+        preset=QComboBox();preset.addItem('Custom')
+        for label,w,h in ENVELOPE_SIZES:preset.addItem(f'{label} ({w:.3f} × {h:.3f} in)')
+        form.addRow('Standard size',preset)
         for name,value in [('Width (in)',self.doc.width),('Height (in)',self.doc.height)]:
-            s=QDoubleSpinBox(); s.setRange(2,15);s.setDecimals(3);s.setValue(value/72);form.addRow(name,s);spins.append(s)
+            spin=QDoubleSpinBox();spin.setRange(.5,20);spin.setDecimals(3);spin.setValue(value/72);form.addRow(name,spin);spins.append(spin)
+        def reflect(*_):
+            index=match_size(spins[0].value(),spins[1].value())
+            preset.blockSignals(True);preset.setCurrentIndex(0 if index is None else index+1);preset.blockSignals(False)
+        def choose(index):
+            if index==0:return
+            _,w,h=ENVELOPE_SIZES[index-1]
+            for spin,value in zip(spins,(w,h)):
+                spin.blockSignals(True);spin.setValue(value);spin.blockSignals(False)
+        reflect();preset.currentIndexChanged.connect(choose)
+        for spin in spins:spin.valueChanged.connect(reflect)
+        note=QLabel('Changing the page size preserves object positions and dimensions. Check the layout and printer support before printing.');note.setWordWrap(True);form.addRow(note)
         btn=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel);btn.accepted.connect(dialog.accept);btn.rejected.connect(dialog.reject);form.addRow(btn)
-        if dialog.exec():self.doc.width,self.doc.height=[s.value()*72 for s in spins];self.rebuild();self.changed("Change envelope size")
+        if dialog.exec():
+            if preset.currentIndex():_,w,h=ENVELOPE_SIZES[preset.currentIndex()-1]
+            else:w,h=[spin.value() for spin in spins]
+            if (w*72,h*72)!=(self.doc.width,self.doc.height):
+                self.doc.width,self.doc.height=w*72,h*72;self.rebuild();self.changed('Change envelope size')
     def edit_profile(self):
         dialog=QDialog(self);dialog.setWindowTitle('Printer profile');form=QFormLayout(dialog)
         printers=QComboBox(); printers.addItems(QPrinterInfo.availablePrinterNames() or ['']); saved=self.settings.value('printer_name',''); idx=printers.findText(saved); printers.setCurrentIndex(max(0,idx));form.addRow('Printer',printers)

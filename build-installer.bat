@@ -22,5 +22,5 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
-echo Built dist\EnvelopeStudio-0.7.0-Setup.exe
+echo Built dist\EnvelopeStudio-0.7.1-Setup.exe
 pause

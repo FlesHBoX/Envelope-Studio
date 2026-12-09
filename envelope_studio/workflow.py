@@ -4,6 +4,7 @@ from PySide6.QtCore import Qt,QRectF,QSize
 from PySide6.QtGui import QPixmap,QPainter,QColor,QIcon
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QListWidget,QListWidgetItem,QDialogButtonBox,QPushButton,QFileDialog,QMessageBox,QListView)
 from .model import Document
+from .template_files import import_template
 from .render import Renderer
 
 def template_preview(doc):
@@ -35,7 +36,16 @@ class TemplateDialog(QDialog):
         if path:self.path=str(path);self.accept()
     def browse(self):
         path,_=QFileDialog.getOpenFileName(self,'Choose template',str(self.folder),'Envelope Studio (*.envlpt *.envlp)')
-        if path:self.path=path;self.accept()
+        if not path:return
+        try:
+            Document.load(path)
+            source=Path(path)
+            if source.parent.resolve()!=self.folder.resolve() or source.suffix.lower()!='.envlpt':
+                choice=QMessageBox.question(self,'Import template','Copy this template into your local template gallery? The original file will remain unchanged.',QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No|QMessageBox.StandardButton.Cancel,QMessageBox.StandardButton.Yes)
+                if choice==QMessageBox.StandardButton.Cancel:return
+                if choice==QMessageBox.StandardButton.Yes:path=str(import_template(source,self.folder))
+            self.path=path;self.accept()
+        except Exception as exc:QMessageBox.warning(self,'Templates',str(exc))
     def rename(self):
         from PySide6.QtWidgets import QInputDialog
         path=self.selected()
